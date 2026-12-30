@@ -137,7 +137,7 @@ test("the live run log, against a local remote", async (t) => {
     git(other, "push", "origin", "main")
     await append("c")
     assert.deepEqual(pushed().map(({ id }) => id), ["a", "b", "c"])
-    assert.equal(git(remote, "log", "-2", "--format=%s", "main"), "Record run c\nsomeone else's work")
+    assert.equal(git(remote, "log", "-2", "--format=%s", "main"), "chore: record run c\nsomeone else's work")
     assert.equal(readFileSync(join(dir, "code.ts"), "utf8"), "edited\n")
   })
 

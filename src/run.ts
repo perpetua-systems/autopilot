@@ -3,7 +3,11 @@ import { Agent } from "./agent.ts"
 import type { Config } from "./config.ts"
 import { Git } from "./git.ts"
 import { GitHub } from "./github.ts"
+import { Lock } from "./lock.ts"
 import { RunLog, type RunRecord } from "./runlog.ts"
+
+// Exact, so that a person's own exp/... branch doesn't hold Autopilot up.
+const AUTOPILOT_BRANCH = /^exp\/\d+-\d{8}T\d{6}Z$/
 
 type Result = Pick<RunRecord, "outcome" | "pr" | "summary">
 
@@ -16,6 +20,13 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
   const git = yield* Git
   const agent = yield* Agent
   const runLog = yield* RunLog
+  const lock = yield* Lock
+
+  // Before the log is read, so that the budget includes a run that is just ending.
+  if (dryRun ? yield* lock.isHeld : !(yield* lock.acquire)) {
+    yield* Console.log("Skipped: another run is still in progress.")
+    return
+  }
 
   const startedMs = yield* Clock.currentTimeMillis
   const startedAt = new Date(startedMs).toISOString().replace(/\.\d+/, "")
@@ -30,6 +41,13 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
     yield* Console.log(
       `Skipped: with infrastructure and this run, the month could reach $${atMost.toFixed(2)}, over the $${config.monthlyCapUsd} cap.`,
     )
+    return
+  }
+
+  const openPr = (yield* gitHub.openPrs)
+    .find((pr) => !pr.isCrossRepository && AUTOPILOT_BRANCH.test(pr.headRefName))
+  if (openPr !== undefined) {
+    yield* Console.log(`Skipped: Autopilot's last pull request is still open: ${openPr.url}`)
     return
   }
 
@@ -95,4 +113,4 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
   })
 
   yield* work.pipe(Effect.scoped, Effect.onExit(record))
-})
+}, Effect.scoped)

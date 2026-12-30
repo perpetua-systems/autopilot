@@ -57,7 +57,7 @@ export const runLogLive = (dir: string) => {
       yield* Effect.promise(() => appendFile(file, `${line}\n`))
       // Name the file, so that nothing else in the checkout is committed.
       yield* git("add", "--", "runs.jsonl")
-      yield* git("commit", "--message", `Record run ${record.id}`, "--", "runs.jsonl")
+      yield* git("commit", "--message", `chore: record run ${record.id}`, "--", "runs.jsonl")
       // If this fails, the commit stays and the next run pushes it.
       yield* push.pipe(Effect.catch(() => Effect.andThen(pull, push)))
     }),

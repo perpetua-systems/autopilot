@@ -4,7 +4,8 @@ import { Cause, Effect, Exit, Layer } from "effect"
 import { Agent, AgentError } from "../src/agent.ts"
 import { CommandError } from "../src/exec.ts"
 import { Git } from "../src/git.ts"
-import { GitHub, type Issue } from "../src/github.ts"
+import { GitHub, type Issue, type OpenPullRequest } from "../src/github.ts"
+import { Lock } from "../src/lock.ts"
 import { run } from "../src/run.ts"
 import { RunLog, type RunRecord } from "../src/runlog.ts"
 
@@ -23,6 +24,12 @@ const spent = (cost_usd: number, started_at = new Date().toISOString()): RunReco
   summary: "",
 })
 
+const openPr = (headRefName: string, isCrossRepository = false): OpenPullRequest => ({
+  url: "https://example.test/pull/33",
+  headRefName,
+  isCrossRepository,
+})
+
 /** Runs the flow against fakes and returns every side effect in order. */
 const runWith = async ({
   dryRun = false,
@@ -33,6 +40,8 @@ const runWith = async ({
   openPrFails = false,
   recordFails = false,
   log = [] as Array<RunRecord>,
+  locked = false,
+  openPrs = [] as Array<OpenPullRequest>,
 }) => {
   const records: Array<RunRecord> = []
   const interrupt = new AbortController()
@@ -44,6 +53,7 @@ const runWith = async ({
   const fakes = Layer.mergeAll(
     Layer.succeed(GitHub, {
       oldestReadyIssue: Effect.succeed(ready[0]),
+      openPrs: Effect.succeed(openPrs),
       openPr: (options) => {
         Object.assign(pr, options)
         const opened = call("openPr", { number: 34, url: "https://example.test/pull/34" })
@@ -65,6 +75,12 @@ const runWith = async ({
         }
         return agentFails ? Effect.andThen(ran, Effect.fail(new AgentError({ message: "boom", costUsd: 1.2 }))) : ran
       },
+    }),
+    Layer.succeed(Lock, {
+      acquire: locked
+        ? Effect.succeed(false)
+        : Effect.acquireRelease(call("lock", true), () => call("unlock", undefined)),
+      isHeld: Effect.succeed(locked),
     }),
     Layer.succeed(RunLog, {
       records: Effect.succeed(log),
@@ -97,7 +113,7 @@ const runWith = async ({
 test("opens a PR for the ready issue", async () => {
   const { calls, pr, agentOptions, records, ok } = await runWith({})
   assert.ok(ok)
-  assert.deepEqual(calls, ["checkout", "agent", "commit", "push", "openPr", "release", "record"])
+  assert.deepEqual(calls, ["lock", "checkout", "agent", "commit", "push", "openPr", "release", "record", "unlock"])
   assert.match(pr.branch!, /^exp\/12-\d{8}T\d{6}Z$/)
   assert.equal(pr.body, "Closes #12\n\nAdded EXPIRE and TTL.")
   assert.deepEqual(agentOptions, {
@@ -125,7 +141,24 @@ test("opens a PR for the ready issue", async () => {
 test("does nothing without a ready issue", async () => {
   const { calls, ok } = await runWith({ ready: [] })
   assert.ok(ok)
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, ["lock", "unlock"])
+})
+
+test("skips while another run is in progress", async () => {
+  for (const dryRun of [false, true]) {
+    const { calls, ok } = await runWith({ locked: true, dryRun })
+    assert.ok(ok)
+    assert.deepEqual(calls, [])
+  }
+})
+
+test("skips while an Autopilot PR is open, but not for anyone else's", async () => {
+  const own = await runWith({ openPrs: [openPr("fix-typo"), openPr("exp/11-20261230T000000Z")] })
+  assert.ok(own.ok)
+  assert.deepEqual(own.calls, ["lock", "unlock"])
+
+  const others = await runWith({ openPrs: [openPr("exp/my-idea"), openPr("exp/11-20261230T000000Z", true)] })
+  assert.ok(others.calls.includes("agent"))
 })
 
 test("runs while the month stays within the cap, and skips once it might not", async () => {
@@ -136,7 +169,7 @@ test("runs while the month stays within the cap, and skips once it might not", a
 
   const over = await runWith({ log: [spent(475), spent(0.51)] })
   assert.ok(over.ok)
-  assert.deepEqual(over.calls, [])
+  assert.deepEqual(over.calls, ["lock", "unlock"])
 })
 
 test("counts only this month's runs", async () => {
@@ -147,14 +180,14 @@ test("counts only this month's runs", async () => {
 test("opens no PR when the agent changes nothing", async () => {
   const { calls, records, ok } = await runWith({ changed: false })
   assert.ok(ok)
-  assert.deepEqual(calls, ["checkout", "agent", "commit", "release", "record"])
+  assert.deepEqual(calls, ["lock", "checkout", "agent", "commit", "release", "record", "unlock"])
   assert.partialDeepStrictEqual(records, [{ outcome: "no_changes", pr: null, cost_usd: 2.31 }])
 })
 
 test("fails without publishing, and releases the clone, when the agent fails", async () => {
   const { calls, records, ok } = await runWith({ agentFails: true })
   assert.ok(!ok)
-  assert.deepEqual(calls, ["checkout", "agent", "release", "record"])
+  assert.deepEqual(calls, ["lock", "checkout", "agent", "release", "record", "unlock"])
   assert.partialDeepStrictEqual(records, [{ outcome: "failed", pr: null, cost_usd: 1.2, summary: "AgentError: boom" }])
 })
 
@@ -167,7 +200,7 @@ test("keeps the agent's cost when a later step fails", async () => {
 test("records an interrupted run", async () => {
   const { calls, records, ok } = await runWith({ agentHangs: true })
   assert.ok(!ok)
-  assert.deepEqual(calls, ["checkout", "agent", "release", "record"])
+  assert.deepEqual(calls, ["lock", "checkout", "agent", "release", "record", "unlock"])
   assert.equal(records[0]!.outcome, "failed")
 })
 

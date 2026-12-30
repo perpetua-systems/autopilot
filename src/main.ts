@@ -7,6 +7,7 @@ import { agentLive } from "./agent.ts"
 import { parseConfig } from "./config.ts"
 import { gitLive } from "./git.ts"
 import { gitHubLive } from "./github.ts"
+import { lockLive } from "./lock.ts"
 import { run } from "./run.ts"
 import { runLogLive } from "./runlog.ts"
 
@@ -32,6 +33,7 @@ const program = Effect.gen(function* () {
       gitLive({ remote: `https://github.com/${config.repo}.git`, dir: join(root, "work", config.repo) }),
       agentLive,
       runLogLive(root),
+      lockLive(join(root, "work", "run.lock")),
     )),
   )
 })
