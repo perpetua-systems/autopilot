@@ -1,0 +1,51 @@
+import assert from "node:assert/strict"
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { delimiter, join } from "node:path"
+import { test } from "node:test"
+import { Effect } from "effect"
+import { GitHub, gitHubLive } from "../src/github.ts"
+
+/** Runs an effect against a `gh` that logs its arguments and fails when one of them is `failsOn`. */
+const withGh = async (failsOn: string, use: (gitHub: GitHub["Service"]) => Effect.Effect<unknown, { message: string }>) => {
+  const dir = await mkdtemp(join(tmpdir(), "autopilot-gh-"))
+  const path = process.env.PATH
+  try {
+    await writeFile(join(dir, "gh"), `#!/bin/sh
+echo "$*" >> "${dir}/log"
+for arg; do [ "$arg" = "${failsOn}" ] && { echo "'$arg' not found" >&2; exit 1; }; done
+exit 0
+`)
+    await chmod(join(dir, "gh"), 0o755)
+    process.env.PATH = `${dir}${delimiter}${path}`
+    const error = await Effect.runPromise(GitHub.pipe(
+      Effect.flatMap(use),
+      Effect.match({ onSuccess: () => "", onFailure: (error) => error.message }),
+      Effect.provide(gitHubLive("o/r")),
+    ))
+    return { error, log: (await readFile(join(dir, "log"), "utf8")).trim().split("\n") }
+  } finally {
+    process.env.PATH = path
+    await rm(dir, { recursive: true })
+  }
+}
+
+test("adds the new label, then removes the other two", async () => {
+  const { error, log } = await withGh("", (gitHub) => gitHub.setLabel(12, "in-progress"))
+  assert.equal(error, "")
+  assert.deepEqual(log, [
+    "issue edit 12 --repo o/r --add-label in-progress",
+    "issue edit 12 --repo o/r --remove-label ready,failed",
+  ])
+})
+
+test("removes no label when the new one can't be added", async () => {
+  const { error, log } = await withGh("in-progress", (gitHub) => gitHub.setLabel(12, "in-progress"))
+  assert.equal(error, "gh failed: 'in-progress' not found")
+  assert.equal(log.length, 1)
+})
+
+test("an error gives the reason and not the text that was being posted", async () => {
+  const { error } = await withGh("the summary", (gitHub) => gitHub.openPr({ branch: "b", title: "t", body: "the summary" }))
+  assert.equal(error, "gh failed: 'the summary' not found")
+})

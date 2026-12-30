@@ -18,6 +18,9 @@ export type OpenPullRequest = typeof OpenPullRequest.Type
 
 export type PullRequest = { number: number; url: string }
 
+const LABELS = ["ready", "in-progress", "failed"] as const
+export type Label = typeof LABELS[number]
+
 /** Runs a `gh ... list` command and reads its JSON output. */
 const ghList = <A>(item: Schema.Codec<A, unknown>, args: ReadonlyArray<string>) =>
   exec("gh", args).pipe(
@@ -27,16 +30,30 @@ const ghList = <A>(item: Schema.Codec<A, unknown>, args: ReadonlyArray<string>) 
 
 export class GitHub extends Context.Service<GitHub, {
   readonly oldestReadyIssue: Effect.Effect<Issue | undefined, CommandError>
+  /** Gives the issue this label and removes Autopilot's other two. */
+  readonly setLabel: (issue: number, label: Label) => Effect.Effect<void, CommandError>
+  readonly comment: (issue: number, body: string) => Effect.Effect<void, CommandError>
   readonly openPrs: Effect.Effect<ReadonlyArray<OpenPullRequest>, CommandError>
   readonly openPr: (pr: { branch: string; title: string; body: string }) => Effect.Effect<PullRequest, CommandError>
 }>()("autopilot/GitHub") {}
 
 export const gitHubLive = (repo: string) =>
   Layer.succeed(GitHub, {
+    // The search can lag behind a label change, so check the labels that come back too.
     oldestReadyIssue: ghList(Issue, [
       "issue", "list", "--repo", repo, "--state", "open",
-      "--search", "label:ready sort:created-asc", "--limit", "1", "--json", "number,title,body",
+      "--search", "label:ready sort:created-asc", "--limit", "10", "--json", "number,title,body,labels",
+      "--jq", 'map(select(any(.labels[]; .name == "ready")))',
     ]).pipe(Effect.map((issues) => issues[0])),
+    setLabel: Effect.fn("GitHub.setLabel")(function* (issue, label) {
+      const edit = (...args: ReadonlyArray<string>) =>
+        exec("gh", ["issue", "edit", String(issue), "--repo", repo, ...args])
+      // In a single call, gh can remove `ready` even when adding the new label fails.
+      yield* edit("--add-label", label)
+      yield* edit("--remove-label", LABELS.filter((other) => other !== label).join(","))
+    }),
+    comment: (issue, body) =>
+      Effect.asVoid(exec("gh", ["issue", "comment", String(issue), "--repo", repo, "--body", body])),
     openPrs: ghList(OpenPullRequest, [
       "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000",
       "--json", "url,headRefName,isCrossRepository",

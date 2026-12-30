@@ -4,7 +4,7 @@ import { Cause, Effect, Exit, Layer } from "effect"
 import { Agent, AgentError } from "../src/agent.ts"
 import { CommandError } from "../src/exec.ts"
 import { Git } from "../src/git.ts"
-import { GitHub, type Issue, type OpenPullRequest } from "../src/github.ts"
+import { GitHub, type Issue, type Label, type OpenPullRequest } from "../src/github.ts"
 import { Lock } from "../src/lock.ts"
 import { run } from "../src/run.ts"
 import { RunLog, type RunRecord } from "../src/runlog.ts"
@@ -38,12 +38,14 @@ const runWith = async ({
   agentFails = false,
   agentHangs = false,
   openPrFails = false,
+  labelFails = undefined as Label | undefined,
   recordFails = false,
   log = [] as Array<RunRecord>,
   locked = false,
   openPrs = [] as Array<OpenPullRequest>,
 }) => {
   const records: Array<RunRecord> = []
+  const comments: Array<string> = []
   const interrupt = new AbortController()
   const calls: Array<string> = []
   const pr: { branch?: string; title?: string; body?: string } = {}
@@ -53,6 +55,18 @@ const runWith = async ({
   const fakes = Layer.mergeAll(
     Layer.succeed(GitHub, {
       oldestReadyIssue: Effect.succeed(ready[0]),
+      setLabel: (number, label) => {
+        assert.equal(number, issue.number)
+        const labelled = call(`label ${label}`, undefined)
+        return label === labelFails
+          ? Effect.andThen(labelled, Effect.fail(new CommandError({ message: "no label" })))
+          : labelled
+      },
+      comment: (number, body) => {
+        assert.equal(number, issue.number)
+        comments.push(body)
+        return call("comment", undefined)
+      },
       openPrs: Effect.succeed(openPrs),
       openPr: (options) => {
         Object.assign(pr, options)
@@ -107,13 +121,13 @@ const runWith = async ({
     { signal: interrupt.signal },
   )
   const error = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
-  return { calls, pr, agentOptions, records, error, ok: Exit.isSuccess(exit) }
+  return { calls, pr, agentOptions, records, comments, error, ok: Exit.isSuccess(exit) }
 }
 
 test("opens a PR for the ready issue", async () => {
   const { calls, pr, agentOptions, records, ok } = await runWith({})
   assert.ok(ok)
-  assert.deepEqual(calls, ["lock", "checkout", "agent", "commit", "push", "openPr", "release", "record", "unlock"])
+  assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "commit", "push", "openPr", "release", "record", "unlock"])
   assert.match(pr.branch!, /^exp\/12-\d{8}T\d{6}Z$/)
   assert.equal(pr.body, "Closes #12\n\nAdded EXPIRE and TTL.")
   assert.deepEqual(agentOptions, {
@@ -178,17 +192,19 @@ test("counts only this month's runs", async () => {
 })
 
 test("opens no PR when the agent changes nothing", async () => {
-  const { calls, records, ok } = await runWith({ changed: false })
+  const { calls, records, comments, ok } = await runWith({ changed: false })
   assert.ok(ok)
-  assert.deepEqual(calls, ["lock", "checkout", "agent", "commit", "release", "record", "unlock"])
+  assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "commit", "release", "label failed", "comment", "record", "unlock"])
   assert.partialDeepStrictEqual(records, [{ outcome: "no_changes", pr: null, cost_usd: 2.31 }])
+  assert.match(comments[0]!, /changed nothing[^]*Added EXPIRE and TTL\.[^]*`ready`/)
 })
 
 test("fails without publishing, and releases the clone, when the agent fails", async () => {
-  const { calls, records, ok } = await runWith({ agentFails: true })
+  const { calls, records, comments, ok } = await runWith({ agentFails: true })
   assert.ok(!ok)
-  assert.deepEqual(calls, ["lock", "checkout", "agent", "release", "record", "unlock"])
+  assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "release", "label failed", "comment", "record", "unlock"])
   assert.partialDeepStrictEqual(records, [{ outcome: "failed", pr: null, cost_usd: 1.2, summary: "AgentError: boom" }])
+  assert.match(comments[0]!, /boom/)
 })
 
 test("keeps the agent's cost when a later step fails", async () => {
@@ -198,15 +214,39 @@ test("keeps the agent's cost when a later step fails", async () => {
 })
 
 test("records an interrupted run", async () => {
-  const { calls, records, ok } = await runWith({ agentHangs: true })
+  const { calls, records, comments, ok } = await runWith({ agentHangs: true })
   assert.ok(!ok)
-  assert.deepEqual(calls, ["lock", "checkout", "agent", "release", "record", "unlock"])
+  assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "release", "label failed", "comment", "record", "unlock"])
   assert.equal(records[0]!.outcome, "failed")
+  assert.match(comments[0]!, /stopped before it finished/)
+})
+
+test("spends nothing when the issue can't be marked", async () => {
+  const { calls, records, ok } = await runWith({ labelFails: "in-progress" })
+  assert.ok(!ok)
+  assert.deepEqual(calls, ["lock", "label in-progress", "label failed", "comment", "record", "unlock"])
+  assert.partialDeepStrictEqual(records, [{ outcome: "failed", cost_usd: 0, summary: "CommandError: no label" }])
+})
+
+test("keeps the outcome and cost when the issue can't be labelled at the end", async () => {
+  const { calls, records, error } = await runWith({ changed: false, labelFails: "failed", recordFails: true })
+  assert.match(error, /no label/)
+  assert.match(error, /no push/)
+  assert.ok(!calls.includes("comment"))
+  assert.partialDeepStrictEqual(records, [{ outcome: "no_changes", cost_usd: 2.31 }])
+})
+
+test("never marks an issue failed once its PR is open", async () => {
+  const { calls, ok } = await runWith({ recordFails: true })
+  assert.ok(!ok)
+  assert.ok(calls.includes("openPr"))
+  assert.ok(!calls.includes("label failed") && !calls.includes("comment"))
 })
 
 test("fails when the record cannot be saved, without hiding an earlier error", async () => {
   assert.match((await runWith({ recordFails: true })).error, /no push/)
-  const { error } = await runWith({ agentFails: true, recordFails: true })
+  const { calls, error } = await runWith({ agentFails: true, recordFails: true })
+  assert.ok(calls.includes("label failed") && calls.includes("comment"))
   assert.match(error, /boom/)
   assert.match(error, /no push/)
 })

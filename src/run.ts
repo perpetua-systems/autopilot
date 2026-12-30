@@ -74,6 +74,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
   let costUsd = 0
 
   const work = Effect.gen(function* () {
+    yield* gitHub.setLabel(issue.number, "in-progress")
     const cwd = yield* git.checkout(branch)
     const { summary } = yield* agent.run({ cwd, prompt, model: config.model, maxBudgetUsd: config.runCapUsd }).pipe(
       Effect.tap((result) => Effect.sync(() => (costUsd = result.costUsd))),
@@ -94,11 +95,15 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
     return { outcome: "pr_opened", pr: pr.number, summary } satisfies Result
   })
 
-  const record = Effect.fnUntraced(function* (exit: Exit.Exit<Result, unknown>) {
-    const { outcome, pr, summary }: Result = Exit.isSuccess(exit)
-      ? exit.value
-      : { outcome: "failed", pr: null, summary: String(Cause.squash(exit.cause)) }
-    yield* runLog.append({
+  const finish = Effect.fnUntraced(function* (exit: Exit.Exit<Result, unknown>) {
+    const { outcome, pr, summary }: Result = Exit.isSuccess(exit) ? exit.value : {
+      outcome: "failed",
+      pr: null,
+      summary: Cause.hasInterruptsOnly(exit.cause)
+        ? "The run was stopped before it finished."
+        : String(Cause.squash(exit.cause)),
+    }
+    const record = runLog.append({
       id: runId,
       started_at: startedAt,
       issue: issue.number,
@@ -110,7 +115,17 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
       model: config.model,
       summary,
     })
+    const reportNoPr = Effect.gen(function* () {
+      yield* gitHub.setLabel(issue.number, "failed")
+      const reason = outcome === "no_changes" ? `The agent changed nothing. It said:\n\n${summary}` : summary
+      yield* gitHub.comment(
+        issue.number,
+        `Autopilot opened no pull request (run ${runId}).\n\n${reason}\n\nTo try again, add the \`ready\` label.`,
+      )
+    })
+    // The record holds the cost, so it is written even when GitHub can't be reached.
+    yield* (pr === null ? reportNoPr : Effect.void).pipe(Effect.onExit(() => record))
   })
 
-  yield* work.pipe(Effect.scoped, Effect.onExit(record))
+  yield* work.pipe(Effect.scoped, Effect.onExit(finish))
 }, Effect.scoped)

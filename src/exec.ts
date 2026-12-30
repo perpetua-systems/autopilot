@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { execFile, type ExecFileException } from "node:child_process"
 import { promisify } from "node:util"
 import { Effect, Schema } from "effect"
 
@@ -15,5 +15,10 @@ export const exec = (command: string, args: ReadonlyArray<string>, cwd?: string)
       const { stdout } = await execFileAsync(command, args, { cwd, signal, maxBuffer: 64 * 1024 * 1024 })
       return stdout.trim()
     },
-    catch: (cause) => new CommandError({ message: cause instanceof Error ? cause.message : String(cause) }),
+    catch: (cause) => {
+      // Node's own message repeats the whole command line, which can hold the text of a pull request.
+      const { stderr, code, message } = cause as ExecFileException
+      const reason = String(stderr ?? "").trim() || (typeof code === "number" ? `exit code ${code}` : message)
+      return new CommandError({ message: `${command} failed: ${reason}` })
+    },
   })
