@@ -1,8 +1,11 @@
-import { Clock, Console, Effect } from "effect"
+import { Cause, Clock, Console, Effect, Exit } from "effect"
 import { Agent } from "./agent.ts"
 import type { Config } from "./config.ts"
 import { Git } from "./git.ts"
 import { GitHub } from "./github.ts"
+import { RunLog, type RunRecord } from "./runlog.ts"
+
+type Result = Pick<RunRecord, "outcome" | "pr" | "summary">
 
 export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }: {
   config: Config
@@ -12,6 +15,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
   const gitHub = yield* GitHub
   const git = yield* Git
   const agent = yield* Agent
+  const runLog = yield* RunLog
 
   const issue = yield* gitHub.oldestReadyIssue
   if (issue === undefined) {
@@ -19,8 +23,9 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
     return
   }
 
-  const now = new Date(yield* Clock.currentTimeMillis)
-  const runId = now.toISOString().replace(/[-:]|\.\d+/g, "")
+  const startedMs = yield* Clock.currentTimeMillis
+  const startedAt = new Date(startedMs).toISOString().replace(/\.\d+/, "")
+  const runId = startedAt.replace(/[-:]/g, "")
   const branch = `exp/${issue.number}-${runId}`
   const prompt = `${instructions.trim()}\n\n# Issue #${issue.number}: ${issue.title}\n\n${issue.body}`
 
@@ -33,18 +38,47 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
     return
   }
 
-  const cwd = yield* git.checkout(branch)
-  const summary = yield* agent.run({ cwd, prompt, model: config.model, maxBudgetUsd: config.runCapUsd })
+  // Kept out here because a later step can still fail after the agent has spent money.
+  let costUsd = 0
 
-  if (!(yield* git.commit(`${issue.title} (#${issue.number})`))) {
-    yield* Console.log("The agent changed nothing, so there is no pull request.")
-    return
-  }
-  yield* git.push(branch)
-  const url = yield* gitHub.openPr({
-    branch,
-    title: issue.title,
-    body: `Closes #${issue.number}\n\n${summary}`,
+  const work = Effect.gen(function* () {
+    const cwd = yield* git.checkout(branch)
+    const { summary } = yield* agent.run({ cwd, prompt, model: config.model, maxBudgetUsd: config.runCapUsd }).pipe(
+      Effect.tap((result) => Effect.sync(() => (costUsd = result.costUsd))),
+      Effect.tapError((error) => Effect.sync(() => (costUsd = error.costUsd))),
+    )
+
+    if (!(yield* git.commit(`${issue.title} (#${issue.number})`))) {
+      yield* Console.log("The agent changed nothing, so there is no pull request.")
+      return { outcome: "no_changes", pr: null, summary } satisfies Result
+    }
+    yield* git.push(branch)
+    const pr = yield* gitHub.openPr({
+      branch,
+      title: issue.title,
+      body: `Closes #${issue.number}\n\n${summary}`,
+    })
+    yield* Console.log(`Opened ${pr.url}`)
+    return { outcome: "pr_opened", pr: pr.number, summary } satisfies Result
   })
-  yield* Console.log(`Opened ${url}`)
-}, Effect.scoped)
+
+  const record = Effect.fnUntraced(function* (exit: Exit.Exit<Result, unknown>) {
+    const { outcome, pr, summary }: Result = Exit.isSuccess(exit)
+      ? exit.value
+      : { outcome: "failed", pr: null, summary: String(Cause.squash(exit.cause)) }
+    yield* runLog.append({
+      id: runId,
+      started_at: startedAt,
+      issue: issue.number,
+      branch,
+      pr,
+      outcome,
+      cost_usd: costUsd,
+      duration_s: Math.round(((yield* Clock.currentTimeMillis) - startedMs) / 1000),
+      model: config.model,
+      summary,
+    })
+  })
+
+  yield* work.pipe(Effect.scoped, Effect.onExit(record))
+})

@@ -14,10 +14,13 @@ export class Git extends Context.Service<Git, {
   readonly push: (branch: string) => Effect.Effect<void, CommandError>
 }>()("autopilot/Git") {}
 
+// Authenticate through `gh` without touching the machine's git config.
+const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+
+export const gitIn = (dir?: string) => (...args: ReadonlyArray<string>) => exec("git", [...auth, ...args], dir)
+
 export const gitLive = ({ remote, dir }: { remote: string; dir: string }) => {
-  // Authenticate through `gh` without touching the machine's git config.
-  const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
-  const git = (...args: ReadonlyArray<string>) => exec("git", [...auth, ...args], dir)
+  const git = gitIn(dir)
 
   // No `-x`: ignored files stay, so the Rust build cache in target/ survives.
   const clean = git("clean", "-ffd")
@@ -32,7 +35,7 @@ export const gitLive = ({ remote, dir }: { remote: string; dir: string }) => {
   return Layer.succeed(Git, {
     checkout: Effect.fn("Git.checkout")(function* (branch) {
       yield* Effect.addFinalizer(() => Effect.ignore(reset(branch)))
-      if (!existsSync(join(dir, ".git"))) yield* exec("git", [...auth, "clone", remote, dir])
+      if (!existsSync(join(dir, ".git"))) yield* gitIn()("clone", remote, dir)
       yield* git("fetch", "origin", "main")
       yield* git("checkout", "--force", "--no-track", "-B", branch, "origin/main")
       yield* clean

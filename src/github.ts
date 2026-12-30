@@ -8,12 +8,13 @@ const Issue = Schema.Struct({
 })
 export type Issue = typeof Issue.Type
 
+export type PullRequest = { number: number; url: string }
+
 const parseIssues = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Issue)))
 
 export class GitHub extends Context.Service<GitHub, {
   readonly oldestReadyIssue: Effect.Effect<Issue | undefined, CommandError>
-  /** Returns the URL of the new pull request. */
-  readonly openPr: (pr: { branch: string; title: string; body: string }) => Effect.Effect<string, CommandError>
+  readonly openPr: (pr: { branch: string; title: string; body: string }) => Effect.Effect<PullRequest, CommandError>
 }>()("autopilot/GitHub") {}
 
 export const gitHubLive = (repo: string) =>
@@ -29,5 +30,12 @@ export const gitHubLive = (repo: string) =>
     openPr: ({ branch, title, body }) =>
       exec("gh", [
         "pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title, "--body", body,
-      ]),
+      ]).pipe(
+        Effect.flatMap((url) => {
+          const number = /\/pull\/(\d+)$/.exec(url)?.[1]
+          return number === undefined
+            ? Effect.fail(new CommandError({ message: `gh pr create did not print a pull request URL: ${url}` }))
+            : Effect.succeed({ number: Number(number), url })
+        }),
+      ),
   })

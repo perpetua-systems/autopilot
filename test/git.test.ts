@@ -3,24 +3,31 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import { Effect } from "effect"
 import { Git, gitLive } from "../src/git.ts"
+import { RunLog, runLogLive, type RunRecord } from "../src/runlog.ts"
 
-test("the live Git service, against a local remote", async (t) => {
+const git = (cwd: string, ...args: Array<string>) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim()
+
+/** An empty bare repository, and a clone of it. */
+const emptyRemote = (t: TestContext) => {
   const tmp = mkdtempSync(join(tmpdir(), "autopilot-"))
   t.after(() => rmSync(tmp, { recursive: true, force: true }))
   for (const who of ["AUTHOR", "COMMITTER"]) {
     process.env[`GIT_${who}_NAME`] = "Test"
     process.env[`GIT_${who}_EMAIL`] = "test@example.test"
   }
-  const git = (cwd: string, ...args: Array<string>) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim()
-
   const remote = join(tmp, "remote.git")
   const seed = join(tmp, "seed")
   git(tmp, "init", "--bare", "--initial-branch=main", remote)
   git(tmp, "clone", remote, seed)
   git(seed, "checkout", "-B", "main")
+  return { tmp, remote, seed }
+}
+
+test("the live Git service, against a local remote", async (t) => {
+  const { tmp, remote, seed } = emptyRemote(t)
   writeFileSync(join(seed, ".gitignore"), "/target\n")
   writeFileSync(join(seed, "lib.rs"), "v1\n")
   git(seed, "add", "--all")
@@ -71,5 +78,66 @@ test("the live Git service, against a local remote", async (t) => {
       return service.commit("nothing to commit")
     }, "exp/2-b")
     assert.equal(changed, false)
+  })
+})
+
+test("the live run log, against a local remote", async (t) => {
+  const { tmp, remote, seed: dir } = emptyRemote(t)
+  writeFileSync(join(dir, "code.ts"), "v1\n")
+  git(dir, "add", "--all")
+  git(dir, "commit", "-m", "seed")
+
+  const record: RunRecord = {
+    id: "20261230T060000Z",
+    started_at: "2026-12-30T06:00:00Z",
+    issue: 12,
+    branch: "exp/12-20261230T060000Z",
+    pr: 34,
+    outcome: "pr_opened",
+    cost_usd: 2.31,
+    duration_s: 1240,
+    model: "some-model",
+    summary: "Added EXPIRE.\nAdded TTL.",
+  }
+  const append = (id: string) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* (yield* RunLog).append({ ...record, id })
+      }).pipe(Effect.provide(runLogLive(dir))),
+    )
+  const pushed = () => git(remote, "show", "main:runs.jsonl").split("\n").map((line) => JSON.parse(line) as RunRecord)
+
+  await t.test("pushes one line of JSON, even to an empty remote", async () => {
+    await append("a")
+    assert.deepEqual(pushed(), [{ ...record, id: "a" }])
+  })
+
+  await t.test("commits nothing else from the checkout", async () => {
+    writeFileSync(join(dir, "code.ts"), "edited\n")
+    writeFileSync(join(dir, "staged.ts"), "staged\n")
+    git(dir, "add", "staged.ts")
+    await append("b")
+    assert.deepEqual(pushed().map(({ id }) => id), ["a", "b"])
+    assert.equal(git(remote, "diff", "--name-only", "main~1", "main"), "runs.jsonl")
+    assert.equal(readFileSync(join(dir, "code.ts"), "utf8"), "edited\n")
+  })
+
+  await t.test("catches up first when the remote has moved on", async () => {
+    const other = join(tmp, "other")
+    git(tmp, "clone", remote, other)
+    git(other, "commit", "--allow-empty", "-m", "someone else's work")
+    git(other, "push", "origin", "main")
+    await append("c")
+    assert.deepEqual(pushed().map(({ id }) => id), ["a", "b", "c"])
+    assert.equal(git(remote, "log", "-2", "--format=%s", "main"), "Record run c\nsomeone else's work")
+    assert.equal(readFileSync(join(dir, "code.ts"), "utf8"), "edited\n")
+  })
+
+  await t.test("keeps the record when the push fails, and pushes it next time", async () => {
+    git(dir, "remote", "set-url", "origin", join(tmp, "missing.git"))
+    await assert.rejects(append("d"))
+    git(dir, "remote", "set-url", "origin", remote)
+    await append("e")
+    assert.deepEqual(pushed().map(({ id }) => id), ["a", "b", "c", "d", "e"])
   })
 })

@@ -8,6 +8,7 @@ import { parseConfig } from "./config.ts"
 import { gitLive } from "./git.ts"
 import { gitHubLive } from "./github.ts"
 import { run } from "./run.ts"
+import { runLogLive } from "./runlog.ts"
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -30,6 +31,7 @@ const program = Effect.gen(function* () {
       gitHubLive(config.repo),
       gitLive({ remote: `https://github.com/${config.repo}.git`, dir: join(root, "work", config.repo) }),
       agentLive,
+      runLogLive(root),
     )),
   )
 })
