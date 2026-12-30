@@ -1,0 +1,52 @@
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { Context, Effect, Layer, type Scope } from "effect"
+import { type CommandError, exec } from "./exec.ts"
+
+export class Git extends Context.Service<Git, {
+  /**
+   * Puts a clean, up-to-date `main` on a new branch and returns the directory.
+   * The clone is reset, but kept, when the scope closes.
+   */
+  readonly checkout: (branch: string) => Effect.Effect<string, CommandError, Scope.Scope>
+  /** Commits everything that differs from `main`. Returns false if nothing does. */
+  readonly commit: (message: string) => Effect.Effect<boolean, CommandError>
+  readonly push: (branch: string) => Effect.Effect<void, CommandError>
+}>()("autopilot/Git") {}
+
+export const gitLive = ({ remote, dir }: { remote: string; dir: string }) => {
+  // Authenticate through `gh` without touching the machine's git config.
+  const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+  const git = (...args: ReadonlyArray<string>) => exec("git", [...auth, ...args], dir)
+
+  // No `-x`: ignored files stay, so the Rust build cache in target/ survives.
+  const clean = git("clean", "-ffd")
+
+  const reset = (branch: string) =>
+    Effect.gen(function* () {
+      yield* git("checkout", "--force", "--detach", "origin/main")
+      yield* clean
+      yield* git("branch", "-D", branch)
+    })
+
+  return Layer.succeed(Git, {
+    checkout: Effect.fn("Git.checkout")(function* (branch) {
+      yield* Effect.addFinalizer(() => Effect.ignore(reset(branch)))
+      if (!existsSync(join(dir, ".git"))) yield* exec("git", [...auth, "clone", remote, dir])
+      yield* git("fetch", "origin", "main")
+      yield* git("checkout", "--force", "--no-track", "-B", branch, "origin/main")
+      yield* clean
+      return dir
+    }),
+    commit: Effect.fn("Git.commit")(function* (message) {
+      // Fold in any commits the agent made despite its instructions.
+      const base = yield* git("merge-base", "HEAD", "origin/main")
+      yield* git("reset", "--soft", base)
+      yield* git("add", "--all")
+      if ((yield* git("diff", "--cached", "--name-only")) === "") return false
+      yield* git("commit", "--message", message)
+      return true
+    }),
+    push: (branch) => Effect.asVoid(git("push", "origin", `HEAD:refs/heads/${branch}`)),
+  })
+}
