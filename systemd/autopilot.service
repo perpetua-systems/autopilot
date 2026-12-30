@@ -1,0 +1,17 @@
+[Unit]
+Description=Autopilot run
+
+[Service]
+Type=oneshot
+# Not root: the agent refuses to start as root.
+User=autopilot
+WorkingDirectory=/home/autopilot/autopilot
+Environment=PATH=/home/autopilot/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/autopilot.env
+ExecStartPre=/usr/bin/git pull --rebase --autostash
+ExecStartPre=/usr/bin/env npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+ExecStart=/home/autopilot/autopilot/src/main.ts run
+# Planning and coding can take an hour each. This also ends a git or gh command that hangs.
+TimeoutStartSec=3h
+# Signal only Autopilot. It stops the agent itself, and the agent then reports what it cost.
+KillMode=mixed
