@@ -1,4 +1,4 @@
-import { query, type SDKMessage, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk"
+import { type Options, query, type SDKMessage, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk"
 import { Context, Effect, Layer, Schema } from "effect"
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
@@ -10,19 +10,27 @@ export class BudgetError extends Schema.TaggedError<BudgetError>()("BudgetError"
   message: Schema.String,
 }) {}
 
+type AgentOptions = {
+  cwd: string
+  prompt: string
+  model: string
+  maxBudgetUsd: number
+  /** Gets the cost so far, also when the agent fails or is interrupted. */
+  onCost: (usd: number) => void
+}
+
+const Plan = Schema.Struct({
+  task: Schema.NullOr(Schema.Struct({ title: Schema.NonEmptyString, body: Schema.NonEmptyString })),
+})
+
 export class Agent extends Context.Service<Agent, {
   /** Returns the agent's final message, a summary of what it changed. */
-  readonly run: (options: {
-    cwd: string
-    prompt: string
-    model: string
-    maxBudgetUsd: number
-    /** Gets the cost so far, also when the run fails or is interrupted. */
-    onCost: (usd: number) => void
-  }) => Effect.Effect<string, AgentError | BudgetError>
+  readonly run: (options: AgentOptions) => Effect.Effect<string, AgentError | BudgetError>
+  /** Chooses the next task without changing anything. Returns null if there is none. */
+  readonly plan: (options: AgentOptions) => Effect.Effect<typeof Plan.Type["task"], AgentError | BudgetError>
 }>()("autopilot/Agent") {}
 
-/** Reads a query to its end and returns its final message, or throws the reason there is none. */
+/** Reads a query to its end and returns its result, or throws the reason it failed. */
 export const readResult = async (messages: AsyncIterable<SDKMessage>, onCost: (usd: number) => void) => {
   let result: SDKResultMessage | undefined
   // ponytail: never reported if the agent dies before its first result, so that spend goes unrecorded.
@@ -48,45 +56,62 @@ export const readResult = async (messages: AsyncIterable<SDKMessage>, onCost: (u
   if (result.is_error) {
     throw new AgentError({ message: result.result || "the agent's API request failed" })
   }
-  return result.result
+  return result
 }
 
+const ask = (
+  { cwd, prompt, model, maxBudgetUsd, onCost }: AgentOptions,
+  options: Pick<Options, "tools" | "outputFormat">,
+) =>
+  Effect.callback<Awaited<ReturnType<typeof readResult>>, AgentError | BudgetError>((resume) => {
+    const abortController = new AbortController()
+    const messages = query({
+      prompt,
+      options: {
+        abortController,
+        cwd,
+        model,
+        maxBudgetUsd,
+        systemPrompt: { type: "preset", preset: "claude_code" },
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        // Ignore the settings, hooks and MCP servers of whoever runs Autopilot.
+        settingSources: [],
+        strictMcpConfig: true,
+        ...options,
+      },
+    })
+    const ended = readResult(messages, onCost).then(
+      (result) => resume(Effect.succeed(result)),
+      (cause) =>
+        resume(Effect.fail(
+          cause instanceof AgentError || cause instanceof BudgetError
+            ? cause
+            : new AgentError({ message: cause instanceof Error ? cause.message : String(cause) }),
+        )),
+    )
+    // Runs on a timeout or a signal. Aborting loses the cost, so first ask the agent to stop and report it.
+    return Effect.promise(async () => {
+      const abort = () => abortController.abort()
+      const giveUp = setTimeout(abort, 10_000)
+      messages.interrupt().catch(abort)
+      await ended
+      clearTimeout(giveUp)
+    })
+  })
+
 export const agentLive = Layer.succeed(Agent, {
-  run: ({ cwd, prompt, model, maxBudgetUsd, onCost }) =>
-    Effect.callback((resume) => {
-      const abortController = new AbortController()
-      const messages = query({
-        prompt,
-        options: {
-          abortController,
-          cwd,
-          model,
-          maxBudgetUsd,
-          systemPrompt: { type: "preset", preset: "claude_code" },
-          permissionMode: "bypassPermissions",
-          allowDangerouslySkipPermissions: true,
-          tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],
-          // Ignore the settings, hooks and MCP servers of whoever runs Autopilot.
-          settingSources: [],
-          strictMcpConfig: true,
-        },
-      })
-      const ended = readResult(messages, onCost).then(
-        (summary) => resume(Effect.succeed(summary)),
-        (cause) =>
-          resume(Effect.fail(
-            cause instanceof AgentError || cause instanceof BudgetError
-              ? cause
-              : new AgentError({ message: cause instanceof Error ? cause.message : String(cause) }),
-          )),
-      )
-      // Runs on a timeout or a signal. Aborting loses the cost, so first ask the agent to stop and report it.
-      return Effect.promise(async () => {
-        const abort = () => abortController.abort()
-        const giveUp = setTimeout(abort, 10_000)
-        messages.interrupt().catch(abort)
-        await ended
-        clearTimeout(giveUp)
-      })
-    }),
+  run: (options) =>
+    ask(options, { tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"] }).pipe(
+      Effect.map((result) => result.result),
+    ),
+  plan: (options) =>
+    ask(options, {
+      tools: ["Read", "Glob", "Grep"],
+      outputFormat: { type: "json_schema", schema: { ...Schema.toJsonSchemaDocument(Plan).schema } },
+    }).pipe(
+      Effect.flatMap((result) => Schema.decodeUnknownEffect(Plan)(result.structured_output)),
+      Effect.map((plan) => plan.task),
+      Effect.catchTag("SchemaError", (error) => Effect.fail(new AgentError({ message: error.message }))),
+    ),
 })

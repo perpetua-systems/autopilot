@@ -20,7 +20,7 @@ const read = async (results: ReadonlyArray<object>, thrown?: string) => {
   let costUsd = 0
   const [settled] = await Promise.allSettled([readResult(messages(results, thrown), (usd) => (costUsd = usd))])
   return settled.status === "fulfilled"
-    ? { summary: settled.value, costUsd }
+    ? { summary: settled.value.result, costUsd }
     : { error: String(settled.reason), costUsd }
 }
 
@@ -53,28 +53,31 @@ test("fails when there is no result", async () => {
   assert.match((await read([], "spawn failed")).error!, /spawn failed/)
 })
 
-/** One streamed API response that asks for a shell command. */
-const toolCall = [
+/** One streamed API response that calls a tool. */
+const toolCall = (name: string, input: object) => [
   { type: "message_start", message: {
     id: "msg_1", type: "message", role: "assistant", model: "claude-sonnet-5-6", content: [],
     stop_reason: null, stop_sequence: null, usage: { input_tokens: 10_000, output_tokens: 1 },
   } },
-  { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "Bash", input: {} } },
-  { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"command":"true"}' } },
+  { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name, input: {} } },
+  { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } },
   { type: "content_block_stop", index: 0 },
   { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1000 } },
   { type: "message_stop" },
 ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
 
-test("the live agent reports its cost when it is stopped", async () => {
+/** Runs the live agent against a local API. `answer` returns undefined to leave a request waiting. */
+const withApi = async <A>(
+  answer: (body: string) => string | undefined,
+  use: (agent: Agent["Service"], options: Parameters<Agent["Service"]["run"]>[0]) => Effect.Effect<A, { message: string }>,
+  signal?: AbortSignal,
+) => {
   const dir = await mkdtemp(join(tmpdir(), "autopilot-agent-"))
-  const stop = new AbortController()
-  // Answers the first request, then stops the agent while it waits for an answer to the second.
   const server = createServer(async (request, response) => {
     const body = (await request.toArray()).join("")
     if (!request.url!.startsWith("/v1/messages")) return response.end("{}")
-    if (body.includes('"tool_result"')) return stop.abort()
-    response.writeHead(200, { "content-type": "text/event-stream" }).end(toolCall)
+    const events = answer(body)
+    if (events !== undefined) response.writeHead(200, { "content-type": "text/event-stream" }).end(events)
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   // So that this can't reach the real API, whatever the machine is set up for.
@@ -84,25 +87,54 @@ test("the live agent reports its cost when it is stopped", async () => {
   process.env.CLAUDE_CONFIG_DIR = join(dir, "config")
 
   let costUsd = 0
+  const options = {
+    cwd: dir,
+    prompt: "Go.",
+    model: "claude-sonnet-5-6",
+    maxBudgetUsd: 4,
+    onCost: (usd: number) => void (costUsd = usd),
+  }
   try {
     const exit = await Effect.runPromiseExit(
-      Agent.pipe(
-        Effect.flatMap((agent) => agent.run({
-          cwd: dir,
-          prompt: "Go.",
-          model: "claude-sonnet-5-6",
-          maxBudgetUsd: 4,
-          onCost: (usd) => (costUsd = usd),
-        })),
-        Effect.provide(agentLive),
-      ),
-      { signal: stop.signal },
+      Agent.pipe(Effect.flatMap((agent) => use(agent, options)), Effect.provide(agentLive)),
+      { signal },
     )
-    assert.ok(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
-    assert.ok(costUsd > 0)
+    return { exit, costUsd }
   } finally {
     server.closeAllConnections()
     server.close()
-    await rm(dir, { recursive: true })
+    // The agent can still be writing to its config for a moment.
+    await rm(dir, { recursive: true, maxRetries: 10 })
   }
+}
+
+test("the live agent reports its cost when it is stopped", async () => {
+  const stop = new AbortController()
+  const { exit, costUsd } = await withApi(
+    (body) => {
+      if (!body.includes('"tool_result"')) return toolCall("Bash", { command: "true" })
+      stop.abort()
+      return undefined
+    },
+    (agent, options) => agent.run(options),
+    stop.signal,
+  )
+  assert.ok(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+  assert.ok(costUsd > 0)
+})
+
+test("the live planner can only read, and returns a task", async () => {
+  const task = { title: "Add PING", body: "Reply PONG." }
+  let tools: Array<string> = []
+  const { exit, costUsd } = await withApi(
+    (body) => {
+      tools = JSON.parse(body).tools.map((tool: { name: string }) => tool.name)
+      return toolCall("StructuredOutput", { task })
+    },
+    (agent, options) => agent.plan(options),
+  )
+  assert.deepEqual(exit, Exit.succeed(task))
+  assert.ok(costUsd > 0)
+  assert.ok(tools.includes("Read"))
+  for (const name of ["Bash", "Write", "Edit", "WebFetch"]) assert.ok(!tools.includes(name), name)
 })

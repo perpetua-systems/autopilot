@@ -8,8 +8,8 @@ import { gitIn } from "./git.ts"
 const RunRecord = Schema.Struct({
   id: Schema.String,
   started_at: Schema.String,
-  issue: Schema.Int,
-  branch: Schema.String,
+  issue: Schema.NullOr(Schema.Int),
+  branch: Schema.NullOr(Schema.String),
   pr: Schema.NullOr(Schema.Int),
   outcome: Schema.Literals(["pr_opened", "no_changes", "failed", "aborted_budget", "aborted_timeout"]),
   cost_usd: Schema.Finite,

@@ -10,7 +10,7 @@ export const Config = Schema.Struct({
   /** Fixed monthly server cost. */
   infraMonthlyUsd: Usd,
   runCapUsd: Schema.Finite.check(Schema.isGreaterThan(0)),
-  planCapUsd: Usd,
+  planCapUsd: Schema.Finite.check(Schema.isGreaterThan(0)),
 })
 export type Config = typeof Config.Type
 

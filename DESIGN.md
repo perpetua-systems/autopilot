@@ -76,7 +76,7 @@ One JSON object per line in `runs.jsonl`:
 {"id":"20261230T060000Z","started_at":"2026-12-30T06:00:00Z","issue":12,"branch":"exp/12-20261230T060000Z","pr":34,"outcome":"pr_opened","cost_usd":2.31,"duration_s":1240,"model":"<model id>","summary":"Added EXPIRE and TTL."}
 ```
 
-`outcome` is one of `pr_opened`, `no_changes`, `failed`, `aborted_budget`, `aborted_timeout`. `pr` is `null` when no PR was opened.
+`outcome` is one of `pr_opened`, `no_changes`, `failed`, `aborted_budget`, `aborted_timeout`. `pr` is `null` when no PR was opened. `issue` and `branch` are `null` when the planning call ended without an issue.
 
 ## Config and secrets
 

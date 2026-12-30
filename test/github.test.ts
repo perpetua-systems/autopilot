@@ -14,6 +14,7 @@ const withGh = async (failsOn: string, use: (gitHub: GitHub["Service"]) => Effec
     await writeFile(join(dir, "gh"), `#!/bin/sh
 echo "$*" >> "${dir}/log"
 for arg; do [ "$arg" = "${failsOn}" ] && { echo "'$arg' not found" >&2; exit 1; }; done
+[ "$2" = create ] && echo "https://github.com/o/r/issues/40"
 exit 0
 `)
     await chmod(join(dir, "gh"), 0o755)
@@ -43,6 +44,14 @@ test("removes no label when the new one can't be added", async () => {
   const { error, log } = await withGh("in-progress", (gitHub) => gitHub.setLabel(12, "in-progress"))
   assert.equal(error, "gh failed: 'in-progress' not found")
   assert.equal(log.length, 1)
+})
+
+test("opens an issue as ready, and reads its number", async () => {
+  let opened: unknown
+  const { log } = await withGh("", (gitHub) =>
+    Effect.tap(gitHub.openIssue({ title: "Add PING", body: "Reply PONG." }), (issue) => Effect.sync(() => (opened = issue))))
+  assert.deepEqual(opened, { number: 40, title: "Add PING", body: "Reply PONG." })
+  assert.deepEqual(log, ["issue create --repo o/r --title Add PING --body Reply PONG. --label ready"])
 })
 
 test("an error gives the reason and not the text that was being posted", async () => {

@@ -39,6 +39,11 @@ const runWith = async ({
   agentFails = undefined as AgentError | BudgetError | undefined,
   agentHangs = undefined as "until interrupted" | "until timeout" | undefined,
   openPrFails = false,
+  taken = [] as Array<Issue>,
+  planned = { title: "Add PING", body: "Reply PONG." } as { title: string; body: string } | null,
+  planFails = undefined as AgentError | BudgetError | undefined,
+  planHangs = false,
+  openIssueFails = false,
   labelFails = undefined as Label | undefined,
   recordFails = false,
   log = [] as Array<RunRecord>,
@@ -50,21 +55,27 @@ const runWith = async ({
   const interrupt = new AbortController()
   const calls: Array<string> = []
   const pr: { branch?: string; title?: string; body?: string } = {}
+  const planOptions: { prompt?: string; maxBudgetUsd?: number; cwd?: string } = {}
   const agentOptions: { prompt?: string; model?: string; maxBudgetUsd?: number; cwd?: string } = {}
   const call = <A>(name: string, value: A) => Effect.sync(() => (calls.push(name), value))
 
   const fakes = Layer.mergeAll(
     Layer.succeed(GitHub, {
       oldestReadyIssue: Effect.succeed(ready[0]),
+      takenIssues: Effect.succeed(taken),
+      openIssue: (options) => {
+        const opened = call("openIssue", { number: 40, ...options })
+        return openIssueFails ? Effect.andThen(opened, Effect.fail(new CommandError({ message: "no issue" }))) : opened
+      },
       setLabel: (number, label) => {
-        assert.equal(number, issue.number)
+        assert.equal(number, ready[0]?.number ?? 40)
         const labelled = call(`label ${label}`, undefined)
         return label === labelFails
           ? Effect.andThen(labelled, Effect.fail(new CommandError({ message: "no label" })))
           : labelled
       },
       comment: (number, body) => {
-        assert.equal(number, issue.number)
+        assert.equal(number, ready[0]?.number ?? 40)
         comments.push(body)
         return call("comment", undefined)
       },
@@ -81,6 +92,17 @@ const runWith = async ({
       push: () => call("push", undefined),
     }),
     Layer.succeed(Agent, {
+      plan: ({ onCost, ...options }) => Effect.gen(function* () {
+        Object.assign(planOptions, options)
+        yield* call("plan", undefined)
+        onCost(0.2)
+        if (planHangs) {
+          setTimeout(() => interrupt.abort(), 20)
+          return yield* Effect.never
+        }
+        onCost(0.3)
+        return planFails ? yield* Effect.fail(planFails) : planned
+      }),
       run: ({ onCost, ...options }) => Effect.gen(function* () {
         Object.assign(agentOptions, options)
         yield* call("agent", undefined)
@@ -125,12 +147,14 @@ const runWith = async ({
         planCapUsd: 0.5,
       },
       instructions: "Be brief.\n",
+      planInstructions: "Choose a task.\n",
+      roadmap: "# Roadmap\n\n1. PING\n",
       dryRun,
     }).pipe(Effect.provide(agentHangs === "until timeout" ? Layer.merge(fakes, TestClock.layer()) : fakes)),
     { signal: interrupt.signal },
   )
   const error = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
-  return { calls, pr, agentOptions, records, comments, error, ok: Exit.isSuccess(exit) }
+  return { calls, pr, planOptions, agentOptions, records, comments, error, ok: Exit.isSuccess(exit) }
 }
 
 test("opens a PR for the ready issue", async () => {
@@ -161,10 +185,45 @@ test("opens a PR for the ready issue", async () => {
   })
 })
 
-test("does nothing without a ready issue", async () => {
-  const { calls, ok } = await runWith({ ready: [] })
+test("plans an issue when none is ready, and works on it", async () => {
+  const { calls, pr, planOptions, agentOptions, records, ok } = await runWith({ ready: [], taken: [issue] })
   assert.ok(ok)
-  assert.deepEqual(calls, ["lock", "unlock"])
+  assert.deepEqual(calls, [
+    "lock", "checkout", "plan", "openIssue", "release",
+    "label in-progress", "checkout", "agent", "commit", "push", "openPr", "release", "record", "unlock",
+  ])
+  assert.deepEqual(planOptions, {
+    cwd: "/work",
+    model: "some-model",
+    maxBudgetUsd: 0.5,
+    prompt: "Choose a task.\n\n# Roadmap\n\n1. PING\n\n# Taken issues\n\n- #12: Add EXPIRE",
+  })
+  assert.equal(agentOptions.prompt, "Be brief.\n\n# Issue #40: Add PING\n\nReply PONG.")
+  assert.match(pr.body!, /^Closes #40\n/)
+  assert.equal(records[0]!.branch, `exp/40-${records[0]!.id}`)
+  assert.partialDeepStrictEqual(records, [{ issue: 40, outcome: "pr_opened", cost_usd: 2.61 }])
+})
+
+test("marks a planned issue failed when the agent fails on it", async () => {
+  const { calls, records } = await runWith({ ready: [], agentFails: new AgentError({ message: "boom" }) })
+  assert.ok(calls.includes("label failed") && calls.includes("comment"))
+  assert.partialDeepStrictEqual(records, [{ issue: 40, outcome: "failed", cost_usd: 1.5 }])
+})
+
+test("records what planning cost when it ends without an issue", async () => {
+  const cases = [
+    { options: { planned: null }, outcome: "no_changes", cost_usd: 0.3 },
+    { options: { planFails: new AgentError({ message: "boom" }) }, outcome: "failed", cost_usd: 0.3 },
+    { options: { planFails: new BudgetError({ message: "over" }) }, outcome: "aborted_budget", cost_usd: 0.3 },
+    { options: { planHangs: true }, outcome: "failed", cost_usd: 0.2 },
+    { options: { openIssueFails: true }, outcome: "failed", cost_usd: 0.3 },
+  ]
+  for (const { options, ...expected } of cases) {
+    const { calls, records, ok } = await runWith({ ready: [], ...options })
+    assert.equal(ok, expected.outcome === "no_changes")
+    assert.deepEqual(calls.filter((name) => name !== "openIssue"), ["lock", "checkout", "plan", "release", "record", "unlock"])
+    assert.partialDeepStrictEqual(records, [{ issue: null, branch: null, pr: null, ...expected }])
+  }
 })
 
 test("skips while another run is in progress", async () => {
@@ -280,7 +339,9 @@ test("fails when the record cannot be saved, without hiding an earlier error", a
 })
 
 test("a dry run has no side effects", async () => {
-  const { calls, ok } = await runWith({ dryRun: true })
-  assert.ok(ok)
-  assert.deepEqual(calls, [])
+  for (const ready of [[issue], []]) {
+    const { calls, ok } = await runWith({ dryRun: true, ready })
+    assert.ok(ok)
+    assert.deepEqual(calls, [])
+  }
 })

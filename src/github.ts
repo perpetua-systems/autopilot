@@ -28,8 +28,23 @@ const ghList = <A>(item: Schema.Codec<A, unknown>, args: ReadonlyArray<string>) 
     Effect.catchTag("SchemaError", (error) => Effect.fail(new CommandError({ message: error.message }))),
   )
 
+/** Runs a `gh ... create` command and reads the URL it prints. */
+const ghCreate = (args: ReadonlyArray<string>) =>
+  exec("gh", args).pipe(
+    Effect.flatMap((url) => {
+      const number = /\/(?:pull|issues)\/(\d+)$/.exec(url)?.[1]
+      return number === undefined
+        ? Effect.fail(new CommandError({ message: `gh ${args[0]} create did not print a URL: ${url}` }))
+        : Effect.succeed({ number: Number(number), url })
+    }),
+  )
+
 export class GitHub extends Context.Service<GitHub, {
   readonly oldestReadyIssue: Effect.Effect<Issue | undefined, CommandError>
+  /** Open issues that a run has already had. Their labels mean that a maintainer or Autopilot chose them. */
+  readonly takenIssues: Effect.Effect<ReadonlyArray<Issue>, CommandError>
+  /** Opens an issue labelled `ready`. */
+  readonly openIssue: (issue: { title: string; body: string }) => Effect.Effect<Issue, CommandError>
   /** Gives the issue this label and removes Autopilot's other two. */
   readonly setLabel: (issue: number, label: Label) => Effect.Effect<void, CommandError>
   readonly comment: (issue: number, body: string) => Effect.Effect<void, CommandError>
@@ -45,6 +60,14 @@ export const gitHubLive = (repo: string) =>
       "--search", "label:ready sort:created-asc", "--limit", "10", "--json", "number,title,body,labels",
       "--jq", 'map(select(any(.labels[]; .name == "ready")))',
     ]).pipe(Effect.map((issues) => issues[0])),
+    takenIssues: ghList(Issue, [
+      "issue", "list", "--repo", repo, "--state", "open",
+      "--search", "label:in-progress,failed", "--limit", "1000", "--json", "number,title,body",
+    ]),
+    openIssue: ({ title, body }) =>
+      ghCreate(["issue", "create", "--repo", repo, "--title", title, "--body", body, "--label", "ready"]).pipe(
+        Effect.map(({ number }) => ({ number, title, body })),
+      ),
     setLabel: Effect.fn("GitHub.setLabel")(function* (issue, label) {
       const edit = (...args: ReadonlyArray<string>) =>
         exec("gh", ["issue", "edit", String(issue), "--repo", repo, ...args])
@@ -59,14 +82,7 @@ export const gitHubLive = (repo: string) =>
       "--json", "url,headRefName,isCrossRepository",
     ]),
     openPr: ({ branch, title, body }) =>
-      exec("gh", [
+      ghCreate([
         "pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title, "--body", body,
-      ]).pipe(
-        Effect.flatMap((url) => {
-          const number = /\/pull\/(\d+)$/.exec(url)?.[1]
-          return number === undefined
-            ? Effect.fail(new CommandError({ message: `gh pr create did not print a pull request URL: ${url}` }))
-            : Effect.succeed({ number: Number(number), url })
-        }),
-      ),
+      ]),
   })

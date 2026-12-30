@@ -27,7 +27,9 @@ const read = (path: string) => Effect.promise(() => readFile(join(root, path), "
 const program = Effect.gen(function* () {
   const config = yield* parseConfig(yield* read("autopilot.config.json"))
   const instructions = yield* read("prompts/agent.md")
-  yield* run({ config, instructions, dryRun: values["dry-run"] }).pipe(
+  const planInstructions = yield* read("prompts/plan.md")
+  const roadmap = yield* read("ROADMAP.md")
+  yield* run({ config, instructions, planInstructions, roadmap, dryRun: values["dry-run"] }).pipe(
     Effect.provide(Layer.mergeAll(
       gitHubLive(config.repo),
       gitLive({ remote: `https://github.com/${config.repo}.git`, dir: join(root, "work", config.repo) }),
