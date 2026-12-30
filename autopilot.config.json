@@ -1,5 +1,8 @@
 {
   "repo": "perpetua-systems/perpetua",
   "model": "claude-sonnet-5-6",
-  "runCapUsd": 4
+  "monthlyCapUsd": 500,
+  "infraMonthlyUsd": 0,
+  "runCapUsd": 4,
+  "planCapUsd": 0.5
 }

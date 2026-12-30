@@ -1,9 +1,16 @@
 import { Schema } from "effect"
 
+const Usd = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
 export const Config = Schema.Struct({
   repo: Schema.String.check(Schema.isPattern(/^[\w-]+\/[\w.-]+$/)),
   model: Schema.NonEmptyString,
+  /** Covers Claude and infrastructure. */
+  monthlyCapUsd: Usd,
+  /** Fixed monthly server cost. */
+  infraMonthlyUsd: Usd,
   runCapUsd: Schema.Finite.check(Schema.isGreaterThan(0)),
+  planCapUsd: Usd,
 })
 export type Config = typeof Config.Type
 

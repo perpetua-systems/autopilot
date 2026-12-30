@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -105,11 +105,19 @@ test("the live run log, against a local remote", async (t) => {
         yield* (yield* RunLog).append({ ...record, id })
       }).pipe(Effect.provide(runLogLive(dir))),
     )
+  const records = () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* (yield* RunLog).records
+      }).pipe(Effect.provide(runLogLive(dir))),
+    )
   const pushed = () => git(remote, "show", "main:runs.jsonl").split("\n").map((line) => JSON.parse(line) as RunRecord)
 
   await t.test("pushes one line of JSON, even to an empty remote", async () => {
+    assert.deepEqual(await records(), [])
     await append("a")
     assert.deepEqual(pushed(), [{ ...record, id: "a" }])
+    assert.deepEqual(await records(), pushed())
   })
 
   await t.test("commits nothing else from the checkout", async () => {
@@ -139,5 +147,13 @@ test("the live run log, against a local remote", async (t) => {
     git(dir, "remote", "set-url", "origin", remote)
     await append("e")
     assert.deepEqual(pushed().map(({ id }) => id), ["a", "b", "c", "d", "e"])
+  })
+
+  await t.test("refuses to read a log with a broken line", async () => {
+    for (const line of ["<<<<<<< HEAD", "{}", JSON.stringify({ ...record, cost_usd: "2.31" })]) {
+      appendFileSync(join(dir, "runs.jsonl"), `${line}\n`)
+      await assert.rejects(records(), /Can't read runs\.jsonl/)
+      git(dir, "checkout", "--", "runs.jsonl")
+    }
   })
 })

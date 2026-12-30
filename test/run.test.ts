@@ -10,6 +10,19 @@ import { RunLog, type RunRecord } from "../src/runlog.ts"
 
 const issue: Issue = { number: 12, title: "Add EXPIRE", body: "Support EXPIRE and TTL." }
 
+const spent = (cost_usd: number, started_at = new Date().toISOString()): RunRecord => ({
+  id: "earlier",
+  started_at,
+  issue: 1,
+  branch: "exp/1-earlier",
+  pr: null,
+  outcome: "failed",
+  cost_usd,
+  duration_s: 1,
+  model: "some-model",
+  summary: "",
+})
+
 /** Runs the flow against fakes and returns every side effect in order. */
 const runWith = async ({
   dryRun = false,
@@ -19,6 +32,7 @@ const runWith = async ({
   agentHangs = false,
   openPrFails = false,
   recordFails = false,
+  log = [] as Array<RunRecord>,
 }) => {
   const records: Array<RunRecord> = []
   const interrupt = new AbortController()
@@ -53,6 +67,7 @@ const runWith = async ({
       },
     }),
     Layer.succeed(RunLog, {
+      records: Effect.succeed(log),
       append: (record) => {
         records.push(record)
         const recorded = call("record", undefined)
@@ -62,7 +77,14 @@ const runWith = async ({
   )
   const exit = await Effect.runPromiseExit(
     run({
-      config: { repo: "perpetua-systems/perpetua", model: "some-model", runCapUsd: 4 },
+      config: {
+        repo: "perpetua-systems/perpetua",
+        model: "some-model",
+        monthlyCapUsd: 500,
+        infraMonthlyUsd: 20,
+        runCapUsd: 4,
+        planCapUsd: 0.5,
+      },
       instructions: "Be brief.\n",
       dryRun,
     }).pipe(Effect.provide(fakes)),
@@ -104,6 +126,22 @@ test("does nothing without a ready issue", async () => {
   const { calls, ok } = await runWith({ ready: [] })
   assert.ok(ok)
   assert.deepEqual(calls, [])
+})
+
+test("runs while the month stays within the cap, and skips once it might not", async () => {
+  // 20 for infrastructure and 4.50 for this run leave 475.50 for earlier runs.
+  const within = await runWith({ log: [spent(475), spent(0.5)] })
+  assert.ok(within.ok)
+  assert.ok(within.calls.includes("agent"))
+
+  const over = await runWith({ log: [spent(475), spent(0.51)] })
+  assert.ok(over.ok)
+  assert.deepEqual(over.calls, [])
+})
+
+test("counts only this month's runs", async () => {
+  const { calls } = await runWith({ log: [spent(499, "2001-01-31T23:59:59Z")] })
+  assert.ok(calls.includes("agent"))
 })
 
 test("opens no PR when the agent changes nothing", async () => {

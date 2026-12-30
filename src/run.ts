@@ -17,14 +17,28 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
   const agent = yield* Agent
   const runLog = yield* RunLog
 
+  const startedMs = yield* Clock.currentTimeMillis
+  const startedAt = new Date(startedMs).toISOString().replace(/\.\d+/, "")
+
+  const month = startedAt.slice(0, 7) // for example 2026-12
+  const spent = (yield* runLog.records)
+    .filter((record) => record.started_at.startsWith(month))
+    .reduce((sum, record) => sum + record.cost_usd, 0)
+  const atMost = spent + config.infraMonthlyUsd + config.runCapUsd + config.planCapUsd
+  yield* Console.log(`Budget: $${spent.toFixed(2)} spent on Claude in ${month}`)
+  if (atMost > config.monthlyCapUsd) {
+    yield* Console.log(
+      `Skipped: with infrastructure and this run, the month could reach $${atMost.toFixed(2)}, over the $${config.monthlyCapUsd} cap.`,
+    )
+    return
+  }
+
   const issue = yield* gitHub.oldestReadyIssue
   if (issue === undefined) {
     yield* Console.log("No open issue is labelled `ready`. Nothing to do.")
     return
   }
 
-  const startedMs = yield* Clock.currentTimeMillis
-  const startedAt = new Date(startedMs).toISOString().replace(/\.\d+/, "")
   const runId = startedAt.replace(/[-:]/g, "")
   const branch = `exp/${issue.number}-${runId}`
   const prompt = `${instructions.trim()}\n\n# Issue #${issue.number}: ${issue.title}\n\n${issue.body}`
