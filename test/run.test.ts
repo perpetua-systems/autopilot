@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Cause, Effect, Exit, Layer } from "effect"
-import { Agent, AgentError } from "../src/agent.ts"
+import { TestClock } from "effect/testing"
+import { Agent, AgentError, BudgetError } from "../src/agent.ts"
 import { CommandError } from "../src/exec.ts"
 import { Git } from "../src/git.ts"
 import { GitHub, type Issue, type Label, type OpenPullRequest } from "../src/github.ts"
@@ -35,8 +36,8 @@ const runWith = async ({
   dryRun = false,
   ready = [issue],
   changed = true,
-  agentFails = false,
-  agentHangs = false,
+  agentFails = undefined as AgentError | BudgetError | undefined,
+  agentHangs = undefined as "until interrupted" | "until timeout" | undefined,
   openPrFails = false,
   labelFails = undefined as Label | undefined,
   recordFails = false,
@@ -80,15 +81,23 @@ const runWith = async ({
       push: () => call("push", undefined),
     }),
     Layer.succeed(Agent, {
-      run: (options) => {
+      run: ({ onCost, ...options }) => Effect.gen(function* () {
         Object.assign(agentOptions, options)
-        const ran = call("agent", { summary: "Added EXPIRE and TTL.", costUsd: 2.31 })
-        if (agentHangs) {
-          setTimeout(() => interrupt.abort(), 20)
-          return Effect.andThen(ran, Effect.never)
+        yield* call("agent", undefined)
+        if (agentHangs === undefined) {
+          onCost(agentFails ? 1.2 : 2.31)
+          return agentFails ? yield* Effect.fail(agentFails) : "Added EXPIRE and TTL."
         }
-        return agentFails ? Effect.andThen(ran, Effect.fail(new AgentError({ message: "boom", costUsd: 1.2 }))) : ran
-      },
+        if (agentHangs === "until interrupted") setTimeout(() => interrupt.abort(), 20)
+        else yield* Effect.forkDetach(Effect.gen(function* () {
+          yield* TestClock.adjust("59 minutes")
+          yield* call("59 minutes", undefined)
+          yield* TestClock.adjust("1 minute")
+        }))
+        // Like the real agent, it reports its cost while it is being stopped.
+        return yield* Effect.onInterrupt(Effect.never, () =>
+          Effect.andThen(call("agent stopped", undefined), Effect.sync(() => onCost(3.1))))
+      }),
     }),
     Layer.succeed(Lock, {
       acquire: locked
@@ -117,7 +126,7 @@ const runWith = async ({
       },
       instructions: "Be brief.\n",
       dryRun,
-    }).pipe(Effect.provide(fakes)),
+    }).pipe(Effect.provide(agentHangs === "until timeout" ? Layer.merge(fakes, TestClock.layer()) : fakes)),
     { signal: interrupt.signal },
   )
   const error = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
@@ -200,7 +209,7 @@ test("opens no PR when the agent changes nothing", async () => {
 })
 
 test("fails without publishing, and releases the clone, when the agent fails", async () => {
-  const { calls, records, comments, ok } = await runWith({ agentFails: true })
+  const { calls, records, comments, ok } = await runWith({ agentFails: new AgentError({ message: "boom" }) })
   assert.ok(!ok)
   assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "release", "label failed", "comment", "record", "unlock"])
   assert.partialDeepStrictEqual(records, [{ outcome: "failed", pr: null, cost_usd: 1.2, summary: "AgentError: boom" }])
@@ -213,11 +222,30 @@ test("keeps the agent's cost when a later step fails", async () => {
   assert.partialDeepStrictEqual(records, [{ outcome: "failed", pr: null, cost_usd: 2.31, summary: "CommandError: no PR" }])
 })
 
-test("records an interrupted run", async () => {
-  const { calls, records, comments, ok } = await runWith({ agentHangs: true })
+test("records a budget stop as aborted_budget", async () => {
+  const { calls, records, comments, ok } = await runWith({ agentFails: new BudgetError({ message: "over budget" }) })
   assert.ok(!ok)
-  assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "release", "label failed", "comment", "record", "unlock"])
-  assert.equal(records[0]!.outcome, "failed")
+  assert.ok(calls.includes("label failed") && !calls.includes("commit"))
+  assert.partialDeepStrictEqual(records, [{ outcome: "aborted_budget", pr: null, cost_usd: 1.2 }])
+  assert.match(comments[0]!, /over budget/)
+})
+
+test("stops the agent after 60 minutes, and publishes nothing", async () => {
+  const { calls, records, comments, ok } = await runWith({ agentHangs: "until timeout" })
+  assert.ok(!ok)
+  assert.deepEqual(calls, [
+    "lock", "label in-progress", "checkout", "agent", "59 minutes", "agent stopped",
+    "release", "label failed", "comment", "record", "unlock",
+  ])
+  assert.partialDeepStrictEqual(records, [{ outcome: "aborted_timeout", pr: null, cost_usd: 3.1, duration_s: 3600 }])
+  assert.match(comments[0]!, /did not finish within 60 minutes/)
+})
+
+test("records an interrupted run", async () => {
+  const { calls, records, comments, ok } = await runWith({ agentHangs: "until interrupted" })
+  assert.ok(!ok)
+  assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "agent stopped", "release", "label failed", "comment", "record", "unlock"])
+  assert.partialDeepStrictEqual(records, [{ outcome: "failed", cost_usd: 3.1 }])
   assert.match(comments[0]!, /stopped before it finished/)
 })
 
@@ -245,7 +273,7 @@ test("never marks an issue failed once its PR is open", async () => {
 
 test("fails when the record cannot be saved, without hiding an earlier error", async () => {
   assert.match((await runWith({ recordFails: true })).error, /no push/)
-  const { calls, error } = await runWith({ agentFails: true, recordFails: true })
+  const { calls, error } = await runWith({ agentFails: new AgentError({ message: "boom" }), recordFails: true })
   assert.ok(calls.includes("label failed") && calls.includes("comment"))
   assert.match(error, /boom/)
   assert.match(error, /no push/)

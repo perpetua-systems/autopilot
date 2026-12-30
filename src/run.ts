@@ -1,4 +1,4 @@
-import { Cause, Clock, Console, Effect, Exit } from "effect"
+import { Cause, Clock, Console, Effect, Exit, Option } from "effect"
 import { Agent } from "./agent.ts"
 import type { Config } from "./config.ts"
 import { Git } from "./git.ts"
@@ -9,7 +9,17 @@ import { RunLog, type RunRecord } from "./runlog.ts"
 // Exact, so that a person's own exp/... branch doesn't hold Autopilot up.
 const AUTOPILOT_BRANCH = /^exp\/\d+-\d{8}T\d{6}Z$/
 
+const AGENT_MINUTES = 60
+
 type Result = Pick<RunRecord, "outcome" | "pr" | "summary">
+
+/** Every error a run can fail with. Typecheck fails when one is missing. */
+const OUTCOMES = {
+  AgentError: "failed",
+  CommandError: "failed",
+  BudgetError: "aborted_budget",
+  TimeoutError: "aborted_timeout",
+} as const
 
 export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }: {
   config: Config
@@ -64,7 +74,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
   yield* Console.log(`Issue #${issue.number}: ${issue.title}`)
   yield* Console.log(`Branch: ${branch}`)
   if (dryRun) {
-    yield* Console.log(`Agent: ${config.model}, at most $${config.runCapUsd}`)
+    yield* Console.log(`Agent: ${config.model}, at most $${config.runCapUsd} and ${AGENT_MINUTES} minutes`)
     yield* Console.log(`Prompt:\n\n${prompt}\n`)
     yield* Console.log("Dry run: nothing was changed.")
     return
@@ -76,10 +86,16 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
   const work = Effect.gen(function* () {
     yield* gitHub.setLabel(issue.number, "in-progress")
     const cwd = yield* git.checkout(branch)
-    const { summary } = yield* agent.run({ cwd, prompt, model: config.model, maxBudgetUsd: config.runCapUsd }).pipe(
-      Effect.tap((result) => Effect.sync(() => (costUsd = result.costUsd))),
-      Effect.tapError((error) => Effect.sync(() => (costUsd = error.costUsd))),
-    )
+    const summary = yield* agent.run({
+      cwd,
+      prompt,
+      model: config.model,
+      maxBudgetUsd: config.runCapUsd,
+      onCost: (usd) => (costUsd = usd),
+    }).pipe(Effect.timeoutOrElse({
+      duration: `${AGENT_MINUTES} minutes`,
+      orElse: () => Effect.fail(new Cause.TimeoutError(`The agent did not finish within ${AGENT_MINUTES} minutes.`)),
+    }))
 
     if (!(yield* git.commit(`${issue.title} (#${issue.number})`))) {
       yield* Console.log("The agent changed nothing, so there is no pull request.")
@@ -95,9 +111,13 @@ export const run = Effect.fn("run")(function* ({ config, instructions, dryRun }:
     return { outcome: "pr_opened", pr: pr.number, summary } satisfies Result
   })
 
-  const finish = Effect.fnUntraced(function* (exit: Exit.Exit<Result, unknown>) {
+  const finish = Effect.fnUntraced(function* (exit: Exit.Exit<Result, Effect.Error<typeof work>>) {
     const { outcome, pr, summary }: Result = Exit.isSuccess(exit) ? exit.value : {
-      outcome: "failed",
+      // An interruption or a defect has no typed error.
+      outcome: Option.match(Cause.findErrorOption(exit.cause), {
+        onNone: () => "failed",
+        onSome: (error) => OUTCOMES[error._tag],
+      }),
       pr: null,
       summary: Cause.hasInterruptsOnly(exit.cause)
         ? "The run was stopped before it finished."
