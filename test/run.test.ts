@@ -141,6 +141,7 @@ const runWith = async ({
       config: {
         repo: "perpetua-systems/perpetua",
         model: "some-model",
+        planModel: "plan-model",
         monthlyCapUsd: 500,
         infraMonthlyUsd: 20,
         runCapUsd: 4,
@@ -194,14 +195,14 @@ test("plans an issue when none is ready, and works on it", async () => {
   ])
   assert.deepEqual(planOptions, {
     cwd: "/work",
-    model: "some-model",
+    model: "plan-model",
     maxBudgetUsd: 0.5,
     prompt: "Choose a task.\n\n# Roadmap\n\n1. PING\n\n# Taken issues\n\n- #12: Add EXPIRE",
   })
   assert.equal(agentOptions.prompt, "Be brief.\n\n# Issue #40: Add PING\n\nReply PONG.")
   assert.match(pr.body!, /^Closes #40\n/)
   assert.equal(records[0]!.branch, `exp/40-${records[0]!.id}`)
-  assert.partialDeepStrictEqual(records, [{ issue: 40, outcome: "pr_opened", cost_usd: 2.61 }])
+  assert.partialDeepStrictEqual(records, [{ issue: 40, outcome: "pr_opened", cost_usd: 2.61, model: "some-model" }])
 })
 
 test("marks a planned issue failed when the agent fails on it", async () => {
@@ -222,7 +223,7 @@ test("records what planning cost when it ends without an issue", async () => {
     const { calls, records, ok } = await runWith({ ready: [], ...options })
     assert.equal(ok, expected.outcome === "no_changes")
     assert.deepEqual(calls.filter((name) => name !== "openIssue"), ["lock", "checkout", "plan", "release", "record", "unlock"])
-    assert.partialDeepStrictEqual(records, [{ issue: null, branch: null, pr: null, ...expected }])
+    assert.partialDeepStrictEqual(records, [{ issue: null, branch: null, pr: null, model: "plan-model", ...expected }])
   }
 })
 

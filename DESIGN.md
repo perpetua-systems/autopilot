@@ -7,7 +7,7 @@ Principle: start with the simplest thing that works, then improve it one step at
 ## Stack
 
 - TypeScript on Node.
-- Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`) to run the agent. Sonnet for coding.
+- Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`) to run the agent. Opus for coding, Sonnet for planning.
 - Effect (`effect`) for program structure: errors, timeouts, cleanup and services.
 - `git` and the `gh` CLI, called as subprocesses.
 - No other dependencies unless one is clearly needed.
@@ -76,11 +76,11 @@ One JSON object per line in `runs.jsonl`:
 {"id":"20261230T060000Z","started_at":"2026-12-30T06:00:00Z","issue":12,"branch":"exp/12-20261230T060000Z","pr":34,"outcome":"pr_opened","cost_usd":2.31,"duration_s":1240,"model":"<model id>","summary":"Added EXPIRE and TTL."}
 ```
 
-`outcome` is one of `pr_opened`, `no_changes`, `failed`, `aborted_budget`, `aborted_timeout`. `pr` is `null` when no PR was opened. `issue` and `branch` are `null` when the planning call ended without an issue.
+`outcome` is one of `pr_opened`, `no_changes`, `failed`, `aborted_budget`, `aborted_timeout`. `pr` is `null` when no PR was opened. `issue` and `branch` are `null` when the planning call ended without an issue. `model` is then the planning model, and otherwise the coding model, even though `cost_usd` covers both.
 
 ## Config and secrets
 
-- `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), model, the budget values above.
+- `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), `model` for coding, `planModel` for planning, the budget values above.
 - Repository secrets:
   - `ANTHROPIC_API_KEY`: pays for the agent.
   - `PERPETUA_GH_TOKEN`: a maintainer's fine-grained token for now, which `gh` reads as `GH_TOKEN`. It is needed because GitHub's built-in workflow token can't reach `perpetua`.

@@ -87,10 +87,10 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       yield* Console.log(`Issue #${readyIssue.number}: ${readyIssue.title}`)
       yield* Console.log(`Branch: ${branchFor(readyIssue)}`)
     }
-    const [cap, prompt] = readyIssue === undefined
-      ? [config.planCapUsd, yield* planPrompt]
-      : [config.runCapUsd, promptFor(readyIssue)]
-    yield* Console.log(`Agent: ${config.model}, at most $${cap} and ${AGENT_MINUTES} minutes`)
+    const [model, cap, prompt] = readyIssue === undefined
+      ? [config.planModel, config.planCapUsd, yield* planPrompt]
+      : [config.model, config.runCapUsd, promptFor(readyIssue)]
+    yield* Console.log(`Agent: ${model}, at most $${cap} and ${AGENT_MINUTES} minutes`)
     yield* Console.log(`Prompt:\n\n${prompt}\n`)
     yield* Console.log("Dry run: nothing was changed.")
     return
@@ -109,7 +109,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     const task = yield* agent.plan({
       cwd: yield* git.checkout(`plan-${runId}`),
       prompt: yield* planPrompt,
-      model: config.model,
+      model: config.planModel,
       maxBudgetUsd: config.planCapUsd,
       onCost: addCost(),
     }).pipe(withTimeout)
@@ -173,7 +173,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       outcome,
       cost_usd: costUsd,
       duration_s: Math.round(((yield* Clock.currentTimeMillis) - startedMs) / 1000),
-      model: config.model,
+      model: started === undefined ? config.planModel : config.model,
       summary,
     })
     const reportNoPr = Effect.fnUntraced(function* (issue: number) {
