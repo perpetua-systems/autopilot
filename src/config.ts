@@ -2,14 +2,16 @@ import { Schema } from "effect"
 
 const Usd = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 
+const ModelSettings = Schema.Struct({
+  model: Schema.NonEmptyString,
+  effort: Schema.Literals(["low", "medium", "high", "xhigh", "max"]),
+})
+export type ModelSettings = typeof ModelSettings.Type
+
 export const Config = Schema.Struct({
   repo: Schema.String.check(Schema.isPattern(/^[\w-]+\/[\w.-]+$/)),
-  /** Writes the code. */
-  model: Schema.NonEmptyString,
-  /** Chooses the next task and writes its issue. */
-  planModel: Schema.NonEmptyString,
-  /** Reviews the code. */
-  reviewModel: Schema.NonEmptyString,
+  /** One per agent. */
+  models: Schema.Struct({ plan: ModelSettings, code: ModelSettings, review: ModelSettings }),
   /** Covers Claude and infrastructure. */
   monthlyCapUsd: Usd,
   /** What running Autopilot costs per month besides Claude. */

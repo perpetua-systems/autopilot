@@ -87,7 +87,7 @@ One JSON object per line in `runs.jsonl`:
 
 ## Config and secrets
 
-- `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), `model` for coding, `planModel` for planning, `reviewModel` for reviewing, the budget values above.
+- `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), `models` with the model and effort of each agent (`plan`, `code`, `review`), the budget values above.
 - Autopilot is a GitHub App, `perpetua-bot`. Everything it does on `perpetua` shows that name.
 - Repository variable: `APP_CLIENT_ID`.
 - Repository secrets:

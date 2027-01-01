@@ -66,15 +66,15 @@ const runWith = async ({
   const comments: Array<string> = []
   const prComments: Array<string> = []
   const merged: Array<unknown> = []
-  const reviewOptions: Array<{ prompt: string; model: string; maxBudgetUsd: number }> = []
+  const reviewOptions: Array<{ prompt: string; model: string; effort: string; maxBudgetUsd: number }> = []
   const fixOptions: Array<{ prompt: string; maxBudgetUsd: number }> = []
   const commits: Array<unknown> = []
   const interrupt = new AbortController()
   const calls: Array<string> = []
   const opened: Array<unknown> = []
   const pr: { branch?: string; title?: string; body?: string } = {}
-  const planOptions: { prompt?: string; maxBudgetUsd?: number; cwd?: string } = {}
-  const agentOptions: { prompt?: string; model?: string; maxBudgetUsd?: number; cwd?: string } = {}
+  const planOptions: { prompt?: string; effort?: string; maxBudgetUsd?: number; cwd?: string } = {}
+  const agentOptions: { prompt?: string; model?: string; effort?: string; maxBudgetUsd?: number; cwd?: string } = {}
   const call = <A>(name: string, value: A) => Effect.sync(() => (calls.push(name), value))
 
   const fakes = Layer.mergeAll(
@@ -190,9 +190,11 @@ const runWith = async ({
     run({
       config: {
         repo: "perpetua-systems/perpetua",
-        model: "some-model",
-        planModel: "plan-model",
-        reviewModel: "review-model",
+        models: {
+          plan: { model: "plan-model", effort: "low" },
+          code: { model: "some-model", effort: "medium" },
+          review: { model: "review-model", effort: "high" },
+        },
         monthlyCapUsd: 500,
         infraMonthlyUsd: 20,
         runCapUsd: 4,
@@ -220,6 +222,7 @@ test("opens a PR for the ready issue, and merges it once it is approved", async 
   ])
   assert.deepEqual(reviewOptions, [{
     model: "review-model",
+    effort: "high",
     maxBudgetUsd: 2,
     prompt: "Be strict.\n\n# Issue #12: Add EXPIRE\n\nSupport EXPIRE and TTL.\n\n# Change\n\n+fn ttl()",
   }])
@@ -230,6 +233,7 @@ test("opens a PR for the ready issue, and merges it once it is approved", async 
   assert.deepEqual(agentOptions, {
     cwd: "/work",
     model: "some-model",
+    effort: "medium",
     maxBudgetUsd: 4,
     prompt: "Be brief.\n\n# Issue #12: Add EXPIRE\n\nSupport EXPIRE and TTL.",
   })
@@ -260,6 +264,7 @@ test("plans an issue when none is ready, and works on it", async () => {
   assert.deepEqual(planOptions, {
     cwd: "/work",
     model: "plan-model",
+    effort: "low",
     maxBudgetUsd: 0.5,
     prompt: "Choose a task.\n\n# Roadmap\n\n1. PING\n\n# Taken issues\n\n- #12: Add EXPIRE",
   })

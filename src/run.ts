@@ -106,10 +106,10 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       yield* Console.log(`Issue #${readyIssue.number}: ${readyIssue.title}`)
       yield* Console.log(`Branch: ${branchFor(readyIssue)}`)
     }
-    const [model, cap, prompt] = readyIssue === undefined
-      ? [config.planModel, config.planCapUsd, yield* planPrompt]
-      : [config.model, config.runCapUsd, withIssue(instructions, readyIssue)]
-    yield* Console.log(`Agent: ${model}, at most $${cap}`)
+    const [{ model, effort }, cap, prompt] = readyIssue === undefined
+      ? [config.models.plan, config.planCapUsd, yield* planPrompt]
+      : [config.models.code, config.runCapUsd, withIssue(instructions, readyIssue)]
+    yield* Console.log(`Agent: ${model} at ${effort} effort, at most $${cap}`)
     yield* Console.log(`Prompt:\n\n${prompt}\n`)
     yield* Console.log("Dry run: nothing was changed.")
     return
@@ -130,7 +130,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     const item = yield* agent.plan({
       cwd: yield* git.checkout(`plan-${runId}`),
       prompt: yield* planPrompt,
-      model: config.planModel,
+      ...config.models.plan,
       ...budget("plan", config.planCapUsd),
     })
     if (item === null) return undefined
@@ -168,7 +168,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
         const review = yield* agent.review({
           cwd,
           prompt: `${withIssue(reviewInstructions, issue)}${earlier}\n\n# Change\n\n${yield* git.diff}`,
-          model: config.reviewModel,
+          ...config.models.review,
           ...budget("review", config.reviewCapUsd),
         })
         findings = reviewText(review)
@@ -185,7 +185,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       const reply = yield* agent.run({
         cwd,
         prompt: `${withIssue(instructions, issue)}\n\n# Findings\n\nThe change for this issue is already on the current branch. See it with \`git diff origin/main\`. Fix what must be fixed below and nothing else. Suggestions are optional. If a finding is wrong, leave that code alone and say why. End with a short summary of what you fixed.\n\n${findings}`,
-        model: config.model,
+        ...config.models.code,
         ...budget("code", config.runCapUsd),
       })
       yield* comment(`### Coder\n\n${reply}`)
@@ -215,7 +215,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     const summary = yield* agent.run({
       cwd,
       prompt: withIssue(instructions, issue),
-      model: config.model,
+      ...config.models.code,
       ...budget("code", config.runCapUsd),
     })
 
@@ -256,7 +256,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       outcome,
       cost_usd: costUsd.plan + costUsd.code + costUsd.review,
       duration_s: Math.round(((yield* Clock.currentTimeMillis) - startedMs) / 1000),
-      model: started === undefined ? config.planModel : config.model,
+      model: (started === undefined ? config.models.plan : config.models.code).model,
       summary,
     })
     const reportNoPr = Effect.fnUntraced(function* (issue: number) {

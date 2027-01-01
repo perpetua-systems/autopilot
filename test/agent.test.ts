@@ -91,6 +91,7 @@ const withApi = async <A>(
     cwd: dir,
     prompt: "Go.",
     model: "claude-sonnet-5-6",
+    effort: "high" as const,
     maxBudgetUsd: 4,
     onCost: (usd: number) => void (costUsd = usd),
   }
@@ -126,15 +127,18 @@ test("the live agent reports its cost when it is stopped", async () => {
 test("the live planner can only read, and returns an item with its tasks", async () => {
   const item = { title: "Server", body: "Answer clients.", tasks: [{ title: "Add PING", body: "Reply PONG." }] }
   let tools: Array<string> = []
+  let effort: unknown
   const { exit, costUsd } = await withApi(
     (body) => {
       tools = JSON.parse(body).tools.map((tool: { name: string }) => tool.name)
+      effort = JSON.parse(body).output_config?.effort
       return toolCall("StructuredOutput", { item })
     },
     (agent, options) => agent.plan(options),
   )
   assert.deepEqual(exit, Exit.succeed(item))
   assert.ok(costUsd > 0)
+  assert.equal(effort, "high")
   assert.ok(tools.includes("Read"))
   for (const name of ["Bash", "Write", "Edit", "WebFetch"]) assert.ok(!tools.includes(name), name)
 })

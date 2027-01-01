@@ -1,5 +1,6 @@
 import { type Options, query, type SDKMessage, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk"
 import { Context, Effect, Layer, Schema } from "effect"
+import type { ModelSettings } from "./config.ts"
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
   message: Schema.String,
@@ -10,10 +11,9 @@ export class BudgetError extends Schema.TaggedError<BudgetError>()("BudgetError"
   message: Schema.String,
 }) {}
 
-type AgentOptions = {
+type AgentOptions = ModelSettings & {
   cwd: string
   prompt: string
-  model: string
   maxBudgetUsd: number
   /** Gets the cost so far, also when the agent fails or is interrupted. */
   onCost: (usd: number) => void
@@ -76,7 +76,7 @@ export const readResult = async (messages: AsyncIterable<SDKMessage>, onCost: (u
 }
 
 const ask = (
-  { cwd, prompt, model, maxBudgetUsd, onCost }: AgentOptions,
+  { cwd, prompt, model, effort, maxBudgetUsd, onCost }: AgentOptions,
   options: Pick<Options, "tools" | "outputFormat">,
 ) =>
   Effect.callback<Awaited<ReturnType<typeof readResult>>, AgentError | BudgetError>((resume) => {
@@ -87,6 +87,7 @@ const ask = (
         abortController,
         cwd,
         model,
+        effort,
         maxBudgetUsd,
         systemPrompt: { type: "preset", preset: "claude_code" },
         permissionMode: "bypassPermissions",
