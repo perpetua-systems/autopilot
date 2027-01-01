@@ -18,7 +18,7 @@ Principle: start with the simplest thing that works, then improve it one step at
 - Each step of the run flow is an Effect; `run` composes them in order.
 - Failures are tagged errors, and each one maps to a run `outcome` (for example budget hit → `aborted_budget`). A skipped run is a normal result, not an error.
 - The lock file and the work directory are scoped resources, so they are released on success, failure or interruption.
-- The 60-minute limit is a timeout on the agent step.
+- The time limits, 10 minutes for planning and 45 for coding, are timeouts on the agent steps. Together they stay under an hour, because that is how long the GitHub token lasts.
 - GitHub, Git, the agent and the run log are services, so tests can swap in fakes.
 - Config and run records are validated with Schema.
 - The Agent SDK's async generator is wrapped once, at the agent service boundary.
@@ -41,7 +41,7 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
 4. **Prepare the code.** Check out a clean `main` of `perpetua` in the work directory and create branch `exp/<issue>-<run-id>`. If the clone is still there from an earlier run, reuse it so the Rust build cache survives.
 5. **Run the agent** in that directory.
    - Prompt: `prompts/agent.md` plus the issue title and body (not its comments).
-   - Limits: `maxBudgetUsd: 4`, 60-minute timeout.
+   - Limits: `maxBudgetUsd: 4`, 45-minute timeout.
    - Permissions: `permissionMode: "bypassPermissions"`, file and shell tools only, no web tools.
 6. **Publish the result.**
    - Files changed: Autopilot commits, pushes and opens a PR with `Closes #<issue>` and the agent's summary. The PR for an item's last open sub-issue closes the item's issue too.
@@ -58,7 +58,7 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
 
 ## Merging
 
-In v0 a maintainer reviews and merges every PR. Autopilot waits while its PR is open, so each run starts from up-to-date code. If a PR is closed without merging, the maintainer relabels the issue.
+In v0 a maintainer reviews and merges every PR, with "Squash and merge", so that the commit on `main` keeps Autopilot as its author. Autopilot waits while its PR is open, so each run starts from up-to-date code. If a PR is closed without merging, the maintainer relabels the issue.
 
 ## Budget
 
@@ -81,9 +81,11 @@ One JSON object per line in `runs.jsonl`:
 ## Config and secrets
 
 - `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), `model` for coding, `planModel` for planning, the budget values above.
+- Autopilot is a GitHub App, `perpetua-bot`. Everything it does on `perpetua` shows that name. Merging stays with a maintainer.
+- Repository variable: `APP_CLIENT_ID`.
 - Repository secrets:
   - `ANTHROPIC_API_KEY`: pays for the agent.
-  - `PERPETUA_GH_TOKEN`: a maintainer's fine-grained token for now, which `gh` reads as `GH_TOKEN`. It is needed because GitHub's built-in workflow token can't reach `perpetua`.
+  - `APP_PRIVATE_KEY`: each run exchanges it for a token that lasts an hour. Only the token is passed to Autopilot.
 - No isolation in v0. The agent runs as the same user and can read these secrets. This is an accepted risk, limited by the `ready` label rule.
 
 ## Agent instructions (`prompts/agent.md`)

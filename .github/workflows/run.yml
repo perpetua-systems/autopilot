@@ -21,8 +21,8 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    # Planning and coding can take an hour each.
-    timeout-minutes: 180
+    # Longer than the GitHub token below lasts. src/run.ts stops the agents before that.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,14 +32,22 @@ jobs:
         with:
           node-version: 26.15.1
       - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      # A GitHub App, so that the work on perpetua shows its name and not a person's. The token lasts an hour.
+      # GitHub's built-in token can't be used there, because it only works on this repository.
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          repositories: perpetua
       # For now, scheduled runs are always dry runs. To make them real, remove `github.event_name == 'schedule' ||`.
       # `exec` lets a cancelled run stop cleanly: GitHub signals only the shell, which wouldn't pass it on.
       - run: |
-          git config --global user.name "Autopilot"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          id=$(gh api "/users/${APP}[bot]" --jq .id)
+          git config --global user.name "${APP}[bot]"
+          git config --global user.email "${id}+${APP}[bot]@users.noreply.github.com"
           exec src/main.ts run ${{ (github.event_name == 'schedule' || inputs.dry-run) && '--dry-run' || '' }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # The built-in token only works on this repository. Autopilot also pushes branches and opens
-          # issues and pull requests on perpetua, which needs a token of its own. gh reads it as GH_TOKEN.
-          GH_TOKEN: ${{ secrets.PERPETUA_GH_TOKEN }}
+          APP: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}

@@ -118,8 +118,8 @@ const runWith = async ({
         }
         if (agentHangs === "until interrupted") setTimeout(() => interrupt.abort(), 20)
         else yield* Effect.forkDetach(Effect.gen(function* () {
-          yield* TestClock.adjust("59 minutes")
-          yield* call("59 minutes", undefined)
+          yield* TestClock.adjust("44 minutes")
+          yield* call("44 minutes", undefined)
           yield* TestClock.adjust("1 minute")
         }))
         // Like the real agent, it reports its cost while it is being stopped.
@@ -321,15 +321,15 @@ test("records a budget stop as aborted_budget", async () => {
   assert.match(comments[0]!, /over budget/)
 })
 
-test("stops the agent after 60 minutes, and publishes nothing", async () => {
+test("stops the agent after 45 minutes, and publishes nothing", async () => {
   const { calls, records, comments, ok } = await runWith({ agentHangs: "until timeout" })
   assert.ok(!ok)
   assert.deepEqual(calls, [
-    "lock", "label in-progress", "checkout", "agent", "59 minutes", "agent stopped",
+    "lock", "label in-progress", "checkout", "agent", "44 minutes", "agent stopped",
     "release", "label failed", "comment", "record", "unlock",
   ])
-  assert.partialDeepStrictEqual(records, [{ outcome: "aborted_timeout", pr: null, cost_usd: 3.1, duration_s: 3600 }])
-  assert.match(comments[0]!, /did not finish within 60 minutes/)
+  assert.partialDeepStrictEqual(records, [{ outcome: "aborted_timeout", pr: null, cost_usd: 3.1, duration_s: 2700 }])
+  assert.match(comments[0]!, /did not finish within 45 minutes/)
 })
 
 test("records an interrupted run", async () => {

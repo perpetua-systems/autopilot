@@ -14,14 +14,23 @@ It needs a `main` branch and three labels:
 for label in ready in-progress failed; do gh label create "$label" --repo perpetua-systems/perpetua; done
 ```
 
-### 2. Give it access to `perpetua`
+### 2. Give it its own GitHub identity
 
-`PERPETUA_GH_TOKEN` lets Autopilot push branches, and open issues and pull requests on `perpetua`. GitHub gives every workflow a token automatically, but that one only works on the repository the workflow is in, which is this one. Autopilot uses it to push `runs.jsonl`.
+Autopilot is a GitHub App, so its commits, issues and pull requests on `perpetua` show `perpetua-bot` instead of you. GitHub's built-in workflow token can't do this, because it only works on this repository.
 
-Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose `perpetua-systems` as the resource owner, only the `perpetua` repository, and read and write access to **Contents**, **Issues** and **Pull requests**. Runs fail once it expires. Then store it. The command asks for the value:
+You need to be an owner of `perpetua-systems`.
+
+1. Open [this form](https://github.com/organizations/perpetua-systems/settings/apps/new?url=https://github.com/perpetua-systems/autopilot&public=false&webhook_active=false&name=perpetua-bot&contents=write&issues=write&pull_requests=write). It is already filled in, with write access to Contents, Issues and Pull requests. Create the app.
+2. On the app's page, note the **Client ID**, and generate a **private key**. Your browser downloads it as a `.pem` file.
+3. Under **Install App**, install it on `perpetua-systems`, for the `perpetua` repository only.
+4. Store both values, then delete the `.pem` file:
 
 ```bash
-gh secret set PERPETUA_GH_TOKEN --repo perpetua-systems/autopilot
+gh variable set APP_CLIENT_ID --repo perpetua-systems/autopilot
+```
+
+```bash
+gh secret set APP_PRIVATE_KEY --repo perpetua-systems/autopilot < path/to/key.pem
 ```
 
 Autopilot pushes its run records straight to `main` of this repository, so `main` must allow that.

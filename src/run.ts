@@ -9,7 +9,9 @@ import { RunLog, type RunRecord } from "./runlog.ts"
 // Exact, so that a person's own exp/... branch doesn't hold Autopilot up.
 const AUTOPILOT_BRANCH = /^exp\/\d+-\d{8}T\d{6}Z$/
 
-const AGENT_MINUTES = 60
+// Together under an hour, because that is how long the GitHub token lasts.
+const PLAN_MINUTES = 10
+const CODE_MINUTES = 45
 
 type Result = Pick<RunRecord, "outcome" | "pr" | "summary">
 
@@ -22,9 +24,9 @@ const OUTCOMES = {
 } as const
 
 /** On each Claude call, because one that hangs would keep the lock. */
-const withTimeout = Effect.timeoutOrElse({
-  duration: `${AGENT_MINUTES} minutes`,
-  orElse: () => Effect.fail(new Cause.TimeoutError(`The agent did not finish within ${AGENT_MINUTES} minutes.`)),
+const withTimeout = (minutes: number) => Effect.timeoutOrElse({
+  duration: `${minutes} minutes`,
+  orElse: () => Effect.fail(new Cause.TimeoutError(`The agent did not finish within ${minutes} minutes.`)),
 })
 
 export const run = Effect.fn("run")(function* ({ config, instructions, planInstructions, roadmap, dryRun }: {
@@ -93,10 +95,10 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       yield* Console.log(`Issue #${readyIssue.number}: ${readyIssue.title}`)
       yield* Console.log(`Branch: ${branchFor(readyIssue)}`)
     }
-    const [model, cap, prompt] = readyIssue === undefined
-      ? [config.planModel, config.planCapUsd, yield* planPrompt]
-      : [config.model, config.runCapUsd, promptFor(readyIssue)]
-    yield* Console.log(`Agent: ${model}, at most $${cap} and ${AGENT_MINUTES} minutes`)
+    const [model, cap, minutes, prompt] = readyIssue === undefined
+      ? [config.planModel, config.planCapUsd, PLAN_MINUTES, yield* planPrompt]
+      : [config.model, config.runCapUsd, CODE_MINUTES, promptFor(readyIssue)]
+    yield* Console.log(`Agent: ${model}, at most $${cap} and ${minutes} minutes`)
     yield* Console.log(`Prompt:\n\n${prompt}\n`)
     yield* Console.log("Dry run: nothing was changed.")
     return
@@ -118,7 +120,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       model: config.planModel,
       maxBudgetUsd: config.planCapUsd,
       onCost: addCost(),
-    }).pipe(withTimeout)
+    }).pipe(withTimeout(PLAN_MINUTES))
     if (item === null) return undefined
     const { title, body, tasks } = item
     // A single task needs no parent.
@@ -151,7 +153,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       model: config.model,
       maxBudgetUsd: config.runCapUsd,
       onCost: addCost(),
-    }).pipe(withTimeout)
+    }).pipe(withTimeout(CODE_MINUTES))
 
     if (!(yield* git.commit(`${issue.title} (#${issue.number})`))) {
       yield* Console.log("The agent changed nothing, so there is no pull request.")
