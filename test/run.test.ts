@@ -495,7 +495,7 @@ test("leaves the PR open when the coder changes nothing after a review", async (
 })
 
 test("sends failed checks to the coder without paying for a review", async () => {
-  const { calls, prComments, fixOptions, records } = await runWith({ failedChecks: ["cargo test: exit code 101"] })
+  const { calls, prComments, fixOptions, reviewOptions, records } = await runWith({ failedChecks: ["cargo test: exit code 101"] })
   assert.deepEqual(calls.slice(calls.indexOf("checks")), [
     "checks", "commentOnPr", "fix", "commentOnPr", "commit", "push", "checks", "review", "commentOnPr", "merge", "release", "record", "unlock",
   ])
@@ -517,6 +517,8 @@ cargo test: exit code 101
 
 None.`)
   assert.match(fixOptions[0]!.prompt, /exit code 101/)
+  // Nobody has reviewed the change yet, so this is a full review.
+  assert.ok(!reviewOptions[0]!.prompt.includes("# Earlier review"))
   assert.partialDeepStrictEqual(records, [{ outcome: "merged" }])
 })
 

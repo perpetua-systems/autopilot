@@ -207,7 +207,8 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
         return yield* leaveOpen("the coder changed nothing.")
       }
       pushed = yield* git.push(branch)
-      earlier += `\n\n# Earlier review\n\n${findings}\n\n### Coder\n\n${reply}`
+      // Not for a failed check: the reviewer is less strict once there is an earlier review.
+      if (typeof result !== "string") earlier += `\n\n# Earlier review\n\n${findings}\n\n### Coder\n\n${reply}`
     }
   })
 
