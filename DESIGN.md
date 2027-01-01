@@ -36,7 +36,7 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
    - another run is still in progress on the same machine (lock file). On GitHub Actions, the workflow's `concurrency` setting makes a second run wait instead,
    - an earlier Autopilot PR is still open on `perpetua`.
 2. **Pick the task.** Take the oldest open issue on `perpetua` labelled `ready` that isn't blocked by another open issue. If all of them are blocked, stop.
-   If there is none, run a short planning call: Claude reads `ROADMAP.md` and the current `perpetua` code, and splits the next roadmap item into one to five tasks that each do one thing. Autopilot opens an issue for each, blocked by the one before it, and uses the first. If there are several, they are sub-issues of an issue for the whole item, which has no label and is never worked on itself.
+   If there is none, run a short planning call: Claude reads `ROADMAP.md` and the current `perpetua` code, and splits the next roadmap item into as few tasks as it can, five at most. Autopilot opens an issue for each, blocked by the one before it, and uses the first. If there are several, they are sub-issues of an issue for the whole item, which has no label and is never worked on itself.
 3. **Mark it.** Replace `ready` with `in-progress`.
 4. **Prepare the code.** Check out a clean `main` of `perpetua` in the work directory and create branch `exp/<issue>-<run-id>`. If the clone is still there from an earlier run, reuse it so the Rust build cache survives.
 5. **Run the agent** in that directory.
