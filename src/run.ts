@@ -13,8 +13,8 @@ const AUTOPILOT_BRANCH = /^exp\/\d+-\d{8}T\d{6}Z$/
 // Under an hour, because that is how long the GitHub token lasts.
 const RUN_MINUTES = 55
 
-/** How often the coder may fix its change before a person has to look at it. */
-const MAX_FIXES = 2
+/** How many rounds of checks and review a change gets before a person has to look at it. */
+const MAX_REVIEWS = 5
 
 type Result = Pick<RunRecord, "outcome" | "pr" | "summary">
 
@@ -180,21 +180,21 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     })
 
     let earlier = ""
-    for (let fixes = 0; ; fixes++) {
+    for (let round = 1; ; round++) {
       const result = (yield* checks.run(cwd)) ?? (yield* agent.review({
         cwd,
         prompt: `${withIssue(reviewInstructions, issue)}${earlier}\n\n# Change\n\n${yield* git.diff}`,
         ...config.models.review,
         ...budget("review", config.reviewCapUsd),
       }))
-      const findings = reviewText(fixes + 1, result)
+      const findings = reviewText(round, result)
       yield* comment(findings)
       if (typeof result !== "string" && result.mustFix.length === 0) {
         yield* gitHub.mergePr(pr, pushed)
         yield* Console.log("Approved and merged.")
         return true
       }
-      if (fixes === MAX_FIXES) return yield* leaveOpen(`problems are left after ${MAX_FIXES} fixes.`)
+      if (round === MAX_REVIEWS) return yield* leaveOpen(`problems are left after ${MAX_REVIEWS} reviews.`)
 
       const reply = yield* agent.run({
         cwd,

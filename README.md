@@ -67,7 +67,7 @@ Run these in this folder, or use the **Actions** tab.
 
 Each run uses the latest `main`, so pushing a change to the roadmap, prompts, config or code is enough to deploy it.
 
-If the reviewer still finds problems after two fixes, or a run stops halfway, the pull request stays open with the reason. Merge or close it. Autopilot starts nothing new until then.
+If the fifth review still finds problems, or a run stops halfway, the pull request stays open with the reason. Merge or close it. Autopilot starts nothing new until then.
 
 A run that ends without a pull request labels its issue `failed`. If the machine dies during a run, the issue stays `in-progress`. In both cases, label it `ready` to try again, or close it to give up on it. Until then, the issues that it blocks wait, and Autopilot plans nothing new.
 

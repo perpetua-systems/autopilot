@@ -46,7 +46,7 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
 6. **Publish the result.**
    - Files changed: Autopilot commits, pushes and opens a PR with `Closes #<issue>` and the agent's summary. The PR for an item's last open sub-issue closes the item's issue too.
    - No changes, an error, or a limit hit: label the issue `failed` and comment with the reason.
-7. **Review it.** Up to two times, the coder gets to fix what is found:
+7. **Review it.** In up to five rounds, with the coder fixing what is found in between:
    - Autopilot runs `cargo fmt`, `clippy` and `test` itself. If one fails, its output goes to the coder and the reviewer isn't called yet.
    - The reviewer, a separate agent that can only read, gets the issue and the change, and comments on the PR. It lists what must be fixed and what it only suggests. A change with nothing to fix is approved.
    - Every round leaves one comment with the same layout: verdict, summary, checks, what must be fixed, suggestions. Autopilot's code builds it from the reviewer's answer.

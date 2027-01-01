@@ -477,12 +477,12 @@ One bug.
   assert.partialDeepStrictEqual(records, [{ outcome: "merged", cost_usd: 3.31 }])
 })
 
-test("leaves the PR open when problems are left after two fixes", async () => {
+test("leaves the PR open when problems are left after five reviews", async () => {
   const { calls, prComments, records, ok } = await runWith({ reviews: [rejected] })
   assert.ok(ok)
-  assert.deepEqual([calls.filter((name) => name === "review").length, calls.filter((name) => name === "fix").length], [3, 2])
+  assert.deepEqual([calls.filter((name) => name === "review").length, calls.filter((name) => name === "fix").length], [5, 4])
   assert.ok(!calls.includes("merge") && !calls.includes("label failed"))
-  assert.match(prComments.at(-1)!, /didn't merge this: problems are left after 2 fixes/)
+  assert.match(prComments.at(-1)!, /didn't merge this: problems are left after 5 reviews/)
   assert.partialDeepStrictEqual(records, [{ outcome: "pr_opened", pr: 34 }])
 })
 
