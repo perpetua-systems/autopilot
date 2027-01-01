@@ -15,6 +15,12 @@ const withGh = async (failsOn: string, use: (gitHub: GitHub["Service"]) => Effec
 echo "$*" >> "${dir}/log"
 for arg; do [ "$arg" = "${failsOn}" ] && { echo "'$arg' not found" >&2; exit 1; }; done
 [ "$2" = create ] && echo "https://github.com/o/r/issues/40"
+case "$*" in
+  "issue view 41 "*"--json parent "*) echo 7;;
+  "issue view 42 "*"--json parent "*) echo 8;;
+  "issue view 7 "*"--json subIssues "*) echo 41;;
+  "issue view 8 "*"--json subIssues "*) echo 42,43;;
+esac
 exit 0
 `)
     await chmod(join(dir, "gh"), 0o755)
@@ -49,9 +55,17 @@ test("removes no label when the new one can't be added", async () => {
 test("opens an issue as ready, and reads its number", async () => {
   let opened: unknown
   const { log } = await withGh("", (gitHub) =>
-    Effect.tap(gitHub.openIssue({ title: "Add PING", body: "Reply PONG." }), (issue) => Effect.sync(() => (opened = issue))))
+    Effect.tap(gitHub.openIssue({ title: "Add PING", body: "Reply PONG.", ready: true, parent: 7, blockedBy: 8 }), (issue) => Effect.sync(() => (opened = issue))))
   assert.deepEqual(opened, { number: 40, title: "Add PING", body: "Reply PONG." })
-  assert.deepEqual(log, ["issue create --repo o/r --title Add PING --body Reply PONG. --label ready"])
+  assert.deepEqual(log, ["issue create --repo o/r --title Add PING --body Reply PONG. --label ready --parent 7 --blocked-by 8"])
+})
+
+test("closes a parent only with its last open sub-issue", async () => {
+  let parents: unknown
+  const { error } = await withGh("", (gitHub) =>
+    Effect.tap(Effect.forEach([41, 42, 12], gitHub.parentToClose), (found) => Effect.sync(() => (parents = found))))
+  assert.equal(error, "")
+  assert.deepEqual(parents, [7, undefined, undefined])
 })
 
 test("an error gives the reason and not the text that was being posted", async () => {

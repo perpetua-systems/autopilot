@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { TestClock } from "effect/testing"
-import { Agent, AgentError, BudgetError } from "../src/agent.ts"
+import { Agent, AgentError, BudgetError, type PlannedItem } from "../src/agent.ts"
 import { CommandError } from "../src/exec.ts"
 import { Git } from "../src/git.ts"
 import { GitHub, type Issue, type Label, type OpenPullRequest } from "../src/github.ts"
@@ -35,12 +35,14 @@ const openPr = (headRefName: string, isCrossRepository = false): OpenPullRequest
 const runWith = async ({
   dryRun = false,
   ready = [issue],
+  blocked = false,
+  parent = undefined as number | undefined,
   changed = true,
   agentFails = undefined as AgentError | BudgetError | undefined,
   agentHangs = undefined as "until interrupted" | "until timeout" | undefined,
   openPrFails = false,
   taken = [] as Array<Issue>,
-  planned = { title: "Add PING", body: "Reply PONG." } as { title: string; body: string } | null,
+  planned = { title: "Server", body: "Answer clients.", tasks: [{ title: "Add PING", body: "Reply PONG." }] } as PlannedItem | null,
   planFails = undefined as AgentError | BudgetError | undefined,
   planHangs = false,
   openIssueFails = false,
@@ -54,6 +56,7 @@ const runWith = async ({
   const comments: Array<string> = []
   const interrupt = new AbortController()
   const calls: Array<string> = []
+  const opened: Array<unknown> = []
   const pr: { branch?: string; title?: string; body?: string } = {}
   const planOptions: { prompt?: string; maxBudgetUsd?: number; cwd?: string } = {}
   const agentOptions: { prompt?: string; model?: string; maxBudgetUsd?: number; cwd?: string } = {}
@@ -61,14 +64,17 @@ const runWith = async ({
 
   const fakes = Layer.mergeAll(
     Layer.succeed(GitHub, {
-      oldestReadyIssue: Effect.succeed(ready[0]),
+      readyIssues: Effect.succeed(ready.map((issue) => ({ ...issue, blocked }))),
+      parentToClose: () => Effect.succeed(parent),
       takenIssues: Effect.succeed(taken),
       openIssue: (options) => {
-        const opened = call("openIssue", { number: 40, ...options })
-        return openIssueFails ? Effect.andThen(opened, Effect.fail(new CommandError({ message: "no issue" }))) : opened
+        const number = 40 + opened.length
+        opened.push(JSON.parse(JSON.stringify(options)))
+        const created = call("openIssue", { number, title: options.title, body: options.body })
+        return openIssueFails ? Effect.andThen(created, Effect.fail(new CommandError({ message: "no issue" }))) : created
       },
       setLabel: (number, label) => {
-        assert.equal(number, ready[0]?.number ?? 40)
+        assert.equal(number, ready[0]?.number ?? (planned!.tasks.length > 1 ? 41 : 40))
         const labelled = call(`label ${label}`, undefined)
         return label === labelFails
           ? Effect.andThen(labelled, Effect.fail(new CommandError({ message: "no label" })))
@@ -155,7 +161,7 @@ const runWith = async ({
     { signal: interrupt.signal },
   )
   const error = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
-  return { calls, pr, planOptions, agentOptions, records, comments, error, ok: Exit.isSuccess(exit) }
+  return { calls, opened, pr, planOptions, agentOptions, records, comments, error, ok: Exit.isSuccess(exit) }
 }
 
 test("opens a PR for the ready issue", async () => {
@@ -203,6 +209,31 @@ test("plans an issue when none is ready, and works on it", async () => {
   assert.match(pr.body!, /^Closes #40\n/)
   assert.equal(records[0]!.branch, `exp/40-${records[0]!.id}`)
   assert.partialDeepStrictEqual(records, [{ issue: 40, outcome: "pr_opened", cost_usd: 2.61, model: "some-model" }])
+})
+
+test("opens one issue per task under a parent, each blocked by the one before, and works on the first", async () => {
+  const tasks = ["Create the project", "Parse RESP2", "Write RESP2"].map((title) => ({ title, body: `${title}.` }))
+  const { opened, records } = await runWith({ ready: [], planned: { title: "Protocol", body: "RESP2.", tasks } })
+  assert.deepEqual(opened, [
+    { title: "Protocol", body: "RESP2.", ready: false },
+    { ...tasks[0], ready: true, parent: 40 },
+    { ...tasks[1], ready: true, parent: 40, blockedBy: 41 },
+    { ...tasks[2], ready: true, parent: 40, blockedBy: 42 },
+  ])
+  assert.partialDeepStrictEqual(records, [{ issue: 41, outcome: "pr_opened" }])
+})
+
+test("neither plans nor works while every ready issue is blocked", async () => {
+  for (const dryRun of [false, true]) {
+    const { calls, ok } = await runWith({ blocked: true, dryRun })
+    assert.ok(ok)
+    assert.ok(!calls.includes("plan") && !calls.includes("agent"))
+  }
+})
+
+test("closes the parent with the last of its issues", async () => {
+  const { pr } = await runWith({ parent: 9 })
+  assert.equal(pr.body, "Closes #12\nCloses #9\n\nAdded EXPIRE and TTL.")
 })
 
 test("marks a planned issue failed when the agent fails on it", async () => {

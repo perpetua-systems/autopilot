@@ -74,13 +74,19 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
   const promptFor = (issue: Issue) =>
     `${instructions.trim()}\n\n# Issue #${issue.number}: ${issue.title}\n\n${issue.body}`
 
-  const readyIssue = yield* gitHub.oldestReadyIssue
+  const readyIssues = yield* gitHub.readyIssues
+  const readyIssue = readyIssues.find((issue) => !issue.blocked)
+  if (readyIssue === undefined && readyIssues.length > 0) {
+    const waiting = readyIssues.map(({ number }) => `#${number}`).join(", ")
+    yield* Console.log(`Skipped: every \`ready\` issue is blocked by an open one: ${waiting}`)
+    return
+  }
   // Without the taken issues, a task that failed would be planned and paid for again on every run.
   const planPrompt = Effect.map(gitHub.takenIssues, (issues) => {
     const taken = issues.map(({ number, title }) => `- #${number}: ${title}`).join("\n") || "None."
     return `${planInstructions.trim()}\n\n${roadmap.trim()}\n\n# Taken issues\n\n${taken}`
   })
-  if (readyIssue === undefined) yield* Console.log("No open issue is labelled `ready`, so Claude plans one from ROADMAP.md.")
+  if (readyIssue === undefined) yield* Console.log("No open issue is labelled `ready`, so Claude plans the next item in ROADMAP.md.")
 
   if (dryRun) {
     if (readyIssue !== undefined) {
@@ -106,14 +112,22 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
   let started: { issue: number; branch: string } | undefined
 
   const planIssue = Effect.gen(function* () {
-    const task = yield* agent.plan({
+    const item = yield* agent.plan({
       cwd: yield* git.checkout(`plan-${runId}`),
       prompt: yield* planPrompt,
       model: config.planModel,
       maxBudgetUsd: config.planCapUsd,
       onCost: addCost(),
     }).pipe(withTimeout)
-    return task === null ? undefined : yield* gitHub.openIssue(task)
+    if (item === null) return undefined
+    const { title, body, tasks } = item
+    // A single task needs no parent.
+    const parent = tasks.length > 1 ? (yield* gitHub.openIssue({ title, body, ready: false })).number : undefined
+    const issues: Array<Issue> = []
+    for (const task of tasks) {
+      issues.push(yield* gitHub.openIssue({ ...task, ready: true, parent, blockedBy: issues.at(-1)?.number }))
+    }
+    return issues[0]
   }).pipe(Effect.scoped)
 
   const work = Effect.gen(function* () {
@@ -129,6 +143,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     yield* Console.log(`Branch: ${branch}`)
 
     yield* gitHub.setLabel(issue.number, "in-progress")
+    const parent = yield* gitHub.parentToClose(issue.number)
     const cwd = yield* git.checkout(branch)
     const summary = yield* agent.run({
       cwd,
@@ -146,7 +161,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     const pr = yield* gitHub.openPr({
       branch,
       title: issue.title,
-      body: `Closes #${issue.number}\n\n${summary}`,
+      body: `Closes #${issue.number}\n${parent === undefined ? "" : `Closes #${parent}\n`}\n${summary}`,
     })
     yield* Console.log(`Opened ${pr.url}`)
     return { outcome: "pr_opened", pr: pr.number, summary } satisfies Result

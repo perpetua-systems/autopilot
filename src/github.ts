@@ -8,6 +8,13 @@ const Issue = Schema.Struct({
 })
 export type Issue = typeof Issue.Type
 
+const ReadyIssue = Schema.Struct({
+  ...Issue.fields,
+  /** True while an issue that has to be done first is still open. */
+  blocked: Schema.Boolean,
+})
+export type ReadyIssue = typeof ReadyIssue.Type
+
 const OpenPullRequest = Schema.Struct({
   url: Schema.String,
   headRefName: Schema.String,
@@ -40,11 +47,20 @@ const ghCreate = (args: ReadonlyArray<string>) =>
   )
 
 export class GitHub extends Context.Service<GitHub, {
-  readonly oldestReadyIssue: Effect.Effect<Issue | undefined, CommandError>
+  /** Oldest first. */
+  readonly readyIssues: Effect.Effect<ReadonlyArray<ReadyIssue>, CommandError>
   /** Open issues that a run has already had. Their labels mean that a maintainer or Autopilot chose them. */
   readonly takenIssues: Effect.Effect<ReadonlyArray<Issue>, CommandError>
-  /** Opens an issue labelled `ready`. */
-  readonly openIssue: (issue: { title: string; body: string }) => Effect.Effect<Issue, CommandError>
+  readonly openIssue: (issue: {
+    title: string
+    body: string
+    /** Whether Autopilot may pick it. */
+    ready: boolean
+    parent?: number | undefined
+    blockedBy?: number | undefined
+  }) => Effect.Effect<Issue, CommandError>
+  /** The issue's parent, if this is the only sub-issue it is still waiting for. */
+  readonly parentToClose: (issue: number) => Effect.Effect<number | undefined, CommandError>
   /** Gives the issue this label and removes Autopilot's other two. */
   readonly setLabel: (issue: number, label: Label) => Effect.Effect<void, CommandError>
   readonly comment: (issue: number, body: string) => Effect.Effect<void, CommandError>
@@ -55,19 +71,30 @@ export class GitHub extends Context.Service<GitHub, {
 export const gitHubLive = (repo: string) =>
   Layer.succeed(GitHub, {
     // The search can lag behind a label change, so check the labels that come back too.
-    oldestReadyIssue: ghList(Issue, [
+    readyIssues: ghList(ReadyIssue, [
       "issue", "list", "--repo", repo, "--state", "open",
-      "--search", "label:ready sort:created-asc", "--limit", "10", "--json", "number,title,body,labels",
-      "--jq", 'map(select(any(.labels[]; .name == "ready")))',
-    ]).pipe(Effect.map((issues) => issues[0])),
+      "--search", "label:ready sort:created-asc", "--limit", "100", "--json", "number,title,body,labels,blockedBy",
+      "--jq", 'map(select(any(.labels[]; .name == "ready")) | .blocked = any(.blockedBy.nodes[]; .state == "OPEN"))',
+    ]),
     takenIssues: ghList(Issue, [
       "issue", "list", "--repo", repo, "--state", "open",
       "--search", "label:in-progress,failed", "--limit", "1000", "--json", "number,title,body",
     ]),
-    openIssue: ({ title, body }) =>
-      ghCreate(["issue", "create", "--repo", repo, "--title", title, "--body", body, "--label", "ready"]).pipe(
-        Effect.map(({ number }) => ({ number, title, body })),
-      ),
+    openIssue: ({ title, body, ready, parent, blockedBy }) =>
+      ghCreate([
+        "issue", "create", "--repo", repo, "--title", title, "--body", body,
+        ...(ready ? ["--label", "ready"] : []),
+        ...(parent === undefined ? [] : ["--parent", String(parent)]),
+        ...(blockedBy === undefined ? [] : ["--blocked-by", String(blockedBy)]),
+      ]).pipe(Effect.map(({ number }) => ({ number, title, body }))),
+    parentToClose: Effect.fn("GitHub.parentToClose")(function* (issue) {
+      const view = (number: string | number, field: string, jq: string) =>
+        exec("gh", ["issue", "view", String(number), "--repo", repo, "--json", field, "--jq", jq])
+      const parent = yield* view(issue, "parent", ".parent.number // empty")
+      if (parent === "") return undefined
+      const open = yield* view(parent, "subIssues", '[.subIssues.nodes[] | select(.state == "OPEN") | .number] | join(",")')
+      return open === String(issue) ? Number(parent) : undefined
+    }),
     setLabel: Effect.fn("GitHub.setLabel")(function* (issue, label) {
       const edit = (...args: ReadonlyArray<string>) =>
         exec("gh", ["issue", "edit", String(issue), "--repo", repo, ...args])

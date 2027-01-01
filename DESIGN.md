@@ -35,8 +35,8 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
    - the monthly budget would be exceeded (see Budget),
    - another run is still in progress on the same machine (lock file). On GitHub Actions, the workflow's `concurrency` setting makes a second run wait instead,
    - an earlier Autopilot PR is still open on `perpetua`.
-2. **Pick the task.** Take the oldest open issue on `perpetua` labelled `ready`.
-   If there is none, run a short planning call: Claude reads `ROADMAP.md` and the current `perpetua` code, and returns one next task. Autopilot opens it as an issue and uses it.
+2. **Pick the task.** Take the oldest open issue on `perpetua` labelled `ready` that isn't blocked by another open issue. If all of them are blocked, stop.
+   If there is none, run a short planning call: Claude reads `ROADMAP.md` and the current `perpetua` code, and splits the next roadmap item into one to five tasks that each do one thing. Autopilot opens an issue for each, blocked by the one before it, and uses the first. If there are several, they are sub-issues of an issue for the whole item, which has no label and is never worked on itself.
 3. **Mark it.** Replace `ready` with `in-progress`.
 4. **Prepare the code.** Check out a clean `main` of `perpetua` in the work directory and create branch `exp/<issue>-<run-id>`. If the clone is still there from an earlier run, reuse it so the Rust build cache survives.
 5. **Run the agent** in that directory.
@@ -44,7 +44,7 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
    - Limits: `maxBudgetUsd: 4`, 60-minute timeout.
    - Permissions: `permissionMode: "bypassPermissions"`, file and shell tools only, no web tools.
 6. **Publish the result.**
-   - Files changed: Autopilot commits, pushes and opens a PR with `Closes #<issue>` and the agent's summary.
+   - Files changed: Autopilot commits, pushes and opens a PR with `Closes #<issue>` and the agent's summary. The PR for an item's last open sub-issue closes the item's issue too.
    - No changes, an error, or a limit hit: label the issue `failed` and comment with the reason.
 7. **Record the run.** Append one line to `runs.jsonl`, then commit and push it to this repo.
 

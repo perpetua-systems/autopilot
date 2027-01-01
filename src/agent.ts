@@ -19,15 +19,21 @@ type AgentOptions = {
   onCost: (usd: number) => void
 }
 
+const text = { title: Schema.NonEmptyString, body: Schema.NonEmptyString }
 const Plan = Schema.Struct({
-  task: Schema.NullOr(Schema.Struct({ title: Schema.NonEmptyString, body: Schema.NonEmptyString })),
+  item: Schema.NullOr(Schema.Struct({
+    ...text,
+    /** In the order they have to be done. */
+    tasks: Schema.Array(Schema.Struct(text)).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
+  })),
 })
+export type PlannedItem = NonNullable<typeof Plan.Type["item"]>
 
 export class Agent extends Context.Service<Agent, {
   /** Returns the agent's final message, a summary of what it changed. */
   readonly run: (options: AgentOptions) => Effect.Effect<string, AgentError | BudgetError>
-  /** Chooses the next task without changing anything. Returns null if there is none. */
-  readonly plan: (options: AgentOptions) => Effect.Effect<typeof Plan.Type["task"], AgentError | BudgetError>
+  /** Splits the next roadmap item into tasks without changing anything. Returns null if there is none. */
+  readonly plan: (options: AgentOptions) => Effect.Effect<PlannedItem | null, AgentError | BudgetError>
 }>()("autopilot/Agent") {}
 
 /** Reads a query to its end and returns its result, or throws the reason it failed. */
@@ -111,7 +117,7 @@ export const agentLive = Layer.succeed(Agent, {
       outputFormat: { type: "json_schema", schema: { ...Schema.toJsonSchemaDocument(Plan).schema } },
     }).pipe(
       Effect.flatMap((result) => Schema.decodeUnknownEffect(Plan)(result.structured_output)),
-      Effect.map((plan) => plan.task),
+      Effect.map((plan) => plan.item),
       Effect.catchTag("SchemaError", (error) => Effect.fail(new AgentError({ message: error.message }))),
     ),
 })
