@@ -1,5 +1,6 @@
 import { Cause, Clock, Console, Effect, Exit, Option } from "effect"
-import { Agent } from "./agent.ts"
+import { Agent, type Review } from "./agent.ts"
+import { Checks } from "./checks.ts"
 import type { Config } from "./config.ts"
 import { Git } from "./git.ts"
 import { GitHub, type Issue } from "./github.ts"
@@ -9,9 +10,11 @@ import { RunLog, type RunRecord } from "./runlog.ts"
 // Exact, so that a person's own exp/... branch doesn't hold Autopilot up.
 const AUTOPILOT_BRANCH = /^exp\/\d+-\d{8}T\d{6}Z$/
 
-// Together under an hour, because that is how long the GitHub token lasts.
-const PLAN_MINUTES = 10
-const CODE_MINUTES = 45
+// Under an hour, because that is how long the GitHub token lasts.
+const RUN_MINUTES = 55
+
+/** How often the coder may fix its change before a person has to look at it. */
+const MAX_FIXES = 2
 
 type Result = Pick<RunRecord, "outcome" | "pr" | "summary">
 
@@ -23,22 +26,30 @@ const OUTCOMES = {
   TimeoutError: "aborted_timeout",
 } as const
 
-/** On each Claude call, because one that hangs would keep the lock. */
-const withTimeout = (minutes: number) => Effect.timeoutOrElse({
-  duration: `${minutes} minutes`,
-  orElse: () => Effect.fail(new Cause.TimeoutError(`The agent did not finish within ${minutes} minutes.`)),
+/** Because an agent or a check that hangs would keep the lock. */
+const withTimeout = Effect.timeoutOrElse({
+  duration: `${RUN_MINUTES} minutes`,
+  orElse: () => Effect.fail(new Cause.TimeoutError(`The run did not finish within ${RUN_MINUTES} minutes.`)),
 })
 
-export const run = Effect.fn("run")(function* ({ config, instructions, planInstructions, roadmap, dryRun }: {
+const list = (title: string, findings: ReadonlyArray<string>) =>
+  findings.length === 0 ? "" : `\n\n**${title}**\n\n${findings.map((finding) => `- ${finding}`).join("\n")}`
+
+const reviewText = ({ summary, mustFix, suggestions }: Review) =>
+  `### Reviewer: ${mustFix.length === 0 ? "approved" : "changes needed"}\n\n${summary}${list("Must be fixed", mustFix)}${list("Suggestions", suggestions)}`
+
+export const run = Effect.fn("run")(function* ({ config, instructions, planInstructions, reviewInstructions, roadmap, dryRun }: {
   config: Config
   instructions: string
   planInstructions: string
+  reviewInstructions: string
   roadmap: string
   dryRun: boolean
 }) {
   const gitHub = yield* GitHub
   const git = yield* Git
   const agent = yield* Agent
+  const checks = yield* Checks
   const runLog = yield* RunLog
   const lock = yield* Lock
 
@@ -55,7 +66,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
   const spent = (yield* runLog.records)
     .filter((record) => record.started_at.startsWith(month))
     .reduce((sum, record) => sum + record.cost_usd, 0)
-  const atMost = spent + config.infraMonthlyUsd + config.runCapUsd + config.planCapUsd
+  const atMost = spent + config.infraMonthlyUsd + config.runCapUsd + config.planCapUsd + config.reviewCapUsd
   yield* Console.log(`Budget: $${spent.toFixed(2)} spent on Claude in ${month}`)
   if (atMost > config.monthlyCapUsd) {
     yield* Console.log(
@@ -73,8 +84,8 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
 
   const runId = startedAt.replace(/[-:]/g, "")
   const branchFor = (issue: Issue) => `exp/${issue.number}-${runId}`
-  const promptFor = (issue: Issue) =>
-    `${instructions.trim()}\n\n# Issue #${issue.number}: ${issue.title}\n\n${issue.body}`
+  const withIssue = (instructions: string, issue: Issue) =>
+    `${instructions.trim()}\n\n# Issue #${issue.number}: ${issue.title}\n\n${issue.body.trim()}`
 
   const readyIssues = yield* gitHub.readyIssues
   const readyIssue = readyIssues.find((issue) => !issue.blocked)
@@ -95,32 +106,33 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       yield* Console.log(`Issue #${readyIssue.number}: ${readyIssue.title}`)
       yield* Console.log(`Branch: ${branchFor(readyIssue)}`)
     }
-    const [model, cap, minutes, prompt] = readyIssue === undefined
-      ? [config.planModel, config.planCapUsd, PLAN_MINUTES, yield* planPrompt]
-      : [config.model, config.runCapUsd, CODE_MINUTES, promptFor(readyIssue)]
-    yield* Console.log(`Agent: ${model}, at most $${cap} and ${minutes} minutes`)
+    const [model, cap, prompt] = readyIssue === undefined
+      ? [config.planModel, config.planCapUsd, yield* planPrompt]
+      : [config.model, config.runCapUsd, withIssue(instructions, readyIssue)]
+    yield* Console.log(`Agent: ${model}, at most $${cap}`)
     yield* Console.log(`Prompt:\n\n${prompt}\n`)
     yield* Console.log("Dry run: nothing was changed.")
     return
   }
 
   // Kept out here because a later step can still fail after the agent has spent money.
-  let costUsd = 0
-  const addCost = () => {
-    const before = costUsd
-    return (usd: number) => void (costUsd = before + usd)
+  const costUsd = { plan: 0, code: 0, review: 0 }
+  /** What is left of a cap that several calls share. */
+  const budget = (kind: keyof typeof costUsd, capUsd: number) => {
+    const before = costUsd[kind]
+    return { maxBudgetUsd: Math.max(capUsd - before, 0.01), onCost: (usd: number) => void (costUsd[kind] = before + usd) }
   }
   // Stays unset when planning ends without an issue.
   let started: { issue: number; branch: string } | undefined
+  let openedPr: number | undefined
 
   const planIssue = Effect.gen(function* () {
     const item = yield* agent.plan({
       cwd: yield* git.checkout(`plan-${runId}`),
       prompt: yield* planPrompt,
       model: config.planModel,
-      maxBudgetUsd: config.planCapUsd,
-      onCost: addCost(),
-    }).pipe(withTimeout(PLAN_MINUTES))
+      ...budget("plan", config.planCapUsd),
+    })
     if (item === null) return undefined
     const { title, body, tasks } = item
     // A single task needs no parent.
@@ -131,6 +143,59 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     }
     return issues[0]
   }).pipe(Effect.scoped)
+
+  /** Lets the reviewer and the coder take turns until the change can be merged. Returns false if a person has to look at it. */
+  const reviewAndMerge = Effect.fnUntraced(function* ({ issue, branch, cwd, pr, pushed }: {
+    issue: Issue
+    branch: string
+    cwd: string
+    pr: number
+    /** The pull request's last commit. */
+    pushed: string
+  }) {
+    const comment = (body: string) => gitHub.commentOnPr(pr, body)
+    const leaveOpen = Effect.fnUntraced(function* (reason: string) {
+      yield* Console.log(`Not merged: ${reason}`)
+      yield* comment(`Autopilot didn't merge this: ${reason} It starts nothing new until this pull request is merged or closed.`)
+      return false
+    })
+
+    let earlier = ""
+    for (let fixes = 0; ; fixes++) {
+      const failure = yield* checks.run(cwd)
+      let findings = `### Checks failed\n\n\`\`\`\`\n${failure}\n\`\`\`\``
+      if (failure === undefined) {
+        const review = yield* agent.review({
+          cwd,
+          prompt: `${withIssue(reviewInstructions, issue)}${earlier}\n\n# Change\n\n${yield* git.diff}`,
+          model: config.reviewModel,
+          ...budget("review", config.reviewCapUsd),
+        })
+        findings = reviewText(review)
+        if (review.mustFix.length === 0) {
+          yield* comment(findings)
+          yield* gitHub.mergePr(pr, pushed)
+          yield* Console.log("Approved and merged.")
+          return true
+        }
+      }
+      yield* comment(findings)
+      if (fixes === MAX_FIXES) return yield* leaveOpen(`problems are left after ${MAX_FIXES} fixes.`)
+
+      const reply = yield* agent.run({
+        cwd,
+        prompt: `${withIssue(instructions, issue)}\n\n# Findings\n\nThe change for this issue is already on the current branch. See it with \`git diff origin/main\`. Fix what must be fixed below and nothing else. Suggestions are optional. If a finding is wrong, leave that code alone and say why. End with a short summary of what you fixed.\n\n${findings}`,
+        model: config.model,
+        ...budget("code", config.runCapUsd),
+      })
+      yield* comment(`### Coder\n\n${reply}`)
+      if (!(yield* git.commit(`Fix review findings (#${issue.number})`, `origin/${branch}`))) {
+        return yield* leaveOpen("the coder changed nothing.")
+      }
+      pushed = yield* git.push(branch)
+      earlier += `\n\n# Earlier review\n\n${findings}\n\n### Coder\n\n${reply}`
+    }
+  })
 
   const work = Effect.gen(function* () {
     const issue = readyIssue ?? (yield* planIssue)
@@ -149,25 +214,26 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
     const cwd = yield* git.checkout(branch)
     const summary = yield* agent.run({
       cwd,
-      prompt: promptFor(issue),
+      prompt: withIssue(instructions, issue),
       model: config.model,
-      maxBudgetUsd: config.runCapUsd,
-      onCost: addCost(),
-    }).pipe(withTimeout(CODE_MINUTES))
+      ...budget("code", config.runCapUsd),
+    })
 
     if (!(yield* git.commit(`${issue.title} (#${issue.number})`))) {
       yield* Console.log("The agent changed nothing, so there is no pull request.")
       return { outcome: "no_changes", pr: null, summary } satisfies Result
     }
-    yield* git.push(branch)
+    const pushed = yield* git.push(branch)
     const pr = yield* gitHub.openPr({
       branch,
       title: issue.title,
       body: `Closes #${issue.number}\n${parent === undefined ? "" : `Closes #${parent}\n`}\n${summary}`,
     })
+    openedPr = pr.number
     yield* Console.log(`Opened ${pr.url}`)
-    return { outcome: "pr_opened", pr: pr.number, summary } satisfies Result
-  })
+    const merged = yield* reviewAndMerge({ issue, branch, cwd, pr: pr.number, pushed })
+    return { outcome: merged ? "merged" : "pr_opened", pr: pr.number, summary } satisfies Result
+  }).pipe(Effect.scoped, withTimeout)
 
   const finish = Effect.fnUntraced(function* (exit: Exit.Exit<Result, Effect.Error<typeof work>>) {
     const { outcome, pr, summary }: Result = Exit.isSuccess(exit) ? exit.value : {
@@ -176,7 +242,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
         onNone: () => "failed",
         onSome: (error) => OUTCOMES[error._tag],
       }),
-      pr: null,
+      pr: openedPr ?? null,
       summary: Cause.hasInterruptsOnly(exit.cause)
         ? "The run was stopped before it finished."
         : String(Cause.squash(exit.cause)),
@@ -188,7 +254,7 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
       branch: started?.branch ?? null,
       pr,
       outcome,
-      cost_usd: costUsd,
+      cost_usd: costUsd.plan + costUsd.code + costUsd.review,
       duration_s: Math.round(((yield* Clock.currentTimeMillis) - startedMs) / 1000),
       model: started === undefined ? config.planModel : config.model,
       summary,
@@ -201,9 +267,12 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
         `Autopilot opened no pull request (run ${runId}).\n\n${reason}\n\nTo try again, add the \`ready\` label.`,
       )
     })
+    const report = pr !== null
+      ? Exit.isSuccess(exit) ? Effect.void : gitHub.commentOnPr(pr, `Autopilot stopped before it could merge this (run ${runId}).\n\n${summary}\n\nIt starts nothing new until this pull request is merged or closed.`)
+      : started === undefined ? Effect.void : reportNoPr(started.issue)
     // The record holds the cost, so it is written even when GitHub can't be reached.
-    yield* (pr === null && started !== undefined ? reportNoPr(started.issue) : Effect.void).pipe(Effect.onExit(() => record))
+    yield* report.pipe(Effect.onExit(() => record))
   })
 
-  yield* work.pipe(Effect.scoped, Effect.onExit(finish))
+  yield* work.pipe(Effect.onExit(finish))
 }, Effect.scoped)

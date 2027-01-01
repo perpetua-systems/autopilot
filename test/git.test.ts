@@ -43,7 +43,7 @@ test("the live Git service, against a local remote", async (t) => {
       }).pipe(Effect.scoped, Effect.provide(gitLive({ remote, dir }))),
     )
 
-  await t.test("publishes edits and the agent's own commits as one commit", async () => {
+  await t.test("publishes edits and the agent's own commits as one commit, and a fix as another", async () => {
     await scoped((service, cwd) =>
       Effect.gen(function* () {
         writeFileSync(join(cwd, "lib.rs"), "v2\n")
@@ -51,11 +51,21 @@ test("the live Git service, against a local remote", async (t) => {
         writeFileSync(join(cwd, "new.rs"), "new\n")
         mkdirSync(join(cwd, "target"))
         writeFileSync(join(cwd, "target", "cache"), "slow to build\n")
+        writeFileSync(join(cwd, "Cargo.lock"), "generated\n")
         assert.equal(yield* service.commit("Add new (#1)"), true)
-        yield* service.push("exp/1-a")
+        assert.equal(yield* service.push("exp/1-a"), git(remote, "rev-parse", "exp/1-a"))
+
+        // A fix goes on top, so that it can be pushed and an empty one is noticed.
+        assert.equal(yield* service.commit("Fix", "origin/exp/1-a"), false)
+        writeFileSync(join(cwd, "new.rs"), "fixed\n")
+        git(cwd, "commit", "-am", "the agent was told not to")
+        assert.equal(yield* service.commit("Fix", "origin/exp/1-a"), true)
+        assert.equal(yield* service.push("exp/1-a"), git(remote, "rev-parse", "exp/1-a"))
+        const diff = yield* service.diff
+        assert.ok(diff.includes("+v2") && diff.includes("+fixed") && !diff.includes("generated"))
       }), "exp/1-a")
-    assert.equal(git(remote, "log", "--format=%s", "main..exp/1-a"), "Add new (#1)")
-    assert.equal(git(remote, "diff", "--name-only", "main", "exp/1-a"), "lib.rs\nnew.rs")
+    assert.equal(git(remote, "log", "--format=%s", "main..exp/1-a"), "Fix\nAdd new (#1)")
+    assert.equal(git(remote, "diff", "--name-only", "main", "exp/1-a"), "Cargo.lock\nlib.rs\nnew.rs")
   })
 
   await t.test("resets the clone when the scope closes, but keeps the build cache", () => {

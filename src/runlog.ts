@@ -11,7 +11,7 @@ const RunRecord = Schema.Struct({
   issue: Schema.NullOr(Schema.Int),
   branch: Schema.NullOr(Schema.String),
   pr: Schema.NullOr(Schema.Int),
-  outcome: Schema.Literals(["pr_opened", "no_changes", "failed", "aborted_budget", "aborted_timeout"]),
+  outcome: Schema.Literals(["merged", "pr_opened", "no_changes", "failed", "aborted_budget", "aborted_timeout"]),
   cost_usd: Schema.Finite,
   duration_s: Schema.Int,
   model: Schema.String,

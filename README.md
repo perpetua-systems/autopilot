@@ -1,6 +1,6 @@
 # Autopilot
 
-Autopilot takes one task, runs a Claude coding agent on [perpetua](https://github.com/perpetua-systems/perpetua), opens a pull request and records the cost in `runs.jsonl`. [DESIGN.md](DESIGN.md) explains how, and [ROADMAP.md](ROADMAP.md) lists what it works on when no issue is labelled `ready`.
+Autopilot takes one task, runs a Claude coding agent on [perpetua](https://github.com/perpetua-systems/perpetua), opens a pull request and has a second agent review it. Approved changes are merged without a person looking at them. Each run's cost goes to `runs.jsonl`. [DESIGN.md](DESIGN.md) explains how, and [ROADMAP.md](ROADMAP.md) lists what it works on when no issue is labelled `ready`.
 
 It runs on GitHub Actions: [.github/workflows/run.yml](.github/workflows/run.yml). **For now, the run every six hours is only a dry run.** Real runs are started by hand.
 
@@ -66,6 +66,8 @@ Run these in this folder, or use the **Actions** tab.
 | Resume the schedule | `gh workflow enable run.yml` |
 
 Each run uses the latest `main`, so pushing a change to the roadmap, prompts, config or code is enough to deploy it.
+
+If the reviewer still finds problems after two fixes, or a run stops halfway, the pull request stays open with the reason. Merge or close it. Autopilot starts nothing new until then.
 
 A run that ends without a pull request labels its issue `failed`. If the machine dies during a run, the issue stays `in-progress`. In both cases, label it `ready` to try again, or close it to give up on it. Until then, the issues that it blocks wait, and Autopilot plans nothing new.
 

@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { agentLive } from "./agent.ts"
+import { checksLive } from "./checks.ts"
 import { parseConfig } from "./config.ts"
 import { gitLive } from "./git.ts"
 import { gitHubLive } from "./github.ts"
@@ -28,12 +29,14 @@ const program = Effect.gen(function* () {
   const config = yield* parseConfig(yield* read("autopilot.config.json"))
   const instructions = yield* read("prompts/agent.md")
   const planInstructions = yield* read("prompts/plan.md")
+  const reviewInstructions = yield* read("prompts/review.md")
   const roadmap = yield* read("ROADMAP.md")
-  yield* run({ config, instructions, planInstructions, roadmap, dryRun: values["dry-run"] }).pipe(
+  yield* run({ config, instructions, planInstructions, reviewInstructions, roadmap, dryRun: values["dry-run"] }).pipe(
     Effect.provide(Layer.mergeAll(
       gitHubLive(config.repo),
       gitLive({ remote: `https://github.com/${config.repo}.git`, dir: join(root, "work", config.repo) }),
       agentLive,
+      checksLive,
       runLogLive(root),
       lockLive(join(root, "work", "run.lock")),
     )),

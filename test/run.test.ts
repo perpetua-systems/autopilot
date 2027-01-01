@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { TestClock } from "effect/testing"
-import { Agent, AgentError, BudgetError, type PlannedItem } from "../src/agent.ts"
+import { Agent, AgentError, BudgetError, type PlannedItem, type Review } from "../src/agent.ts"
+import { Checks } from "../src/checks.ts"
 import { CommandError } from "../src/exec.ts"
 import { Git } from "../src/git.ts"
 import { GitHub, type Issue, type Label, type OpenPullRequest } from "../src/github.ts"
@@ -11,6 +12,9 @@ import { run } from "../src/run.ts"
 import { RunLog, type RunRecord } from "../src/runlog.ts"
 
 const issue: Issue = { number: 12, title: "Add EXPIRE", body: "Support EXPIRE and TTL." }
+
+const approved: Review = { summary: "Looks right.", mustFix: [], suggestions: [] }
+const rejected: Review = { summary: "One bug.", mustFix: ["src/lib.rs:3: overflows at i64::MAX."], suggestions: ["Rename x."] }
 
 const spent = (cost_usd: number, started_at = new Date().toISOString()): RunRecord => ({
   id: "earlier",
@@ -38,6 +42,12 @@ const runWith = async ({
   blocked = false,
   parent = undefined as number | undefined,
   changed = true,
+  /** One per round. The last one repeats. */
+  reviews = [approved] as ReadonlyArray<Review | AgentError>,
+  /** One per round, then the checks pass. */
+  failedChecks = [] as Array<string>,
+  fixChanges = true,
+  mergeFails = false,
   agentFails = undefined as AgentError | BudgetError | undefined,
   agentHangs = undefined as "until interrupted" | "until timeout" | undefined,
   openPrFails = false,
@@ -54,6 +64,11 @@ const runWith = async ({
 }) => {
   const records: Array<RunRecord> = []
   const comments: Array<string> = []
+  const prComments: Array<string> = []
+  const merged: Array<unknown> = []
+  const reviewOptions: Array<{ prompt: string; model: string; maxBudgetUsd: number }> = []
+  const fixOptions: Array<{ prompt: string; maxBudgetUsd: number }> = []
+  const commits: Array<unknown> = []
   const interrupt = new AbortController()
   const calls: Array<string> = []
   const opened: Array<unknown> = []
@@ -91,12 +106,27 @@ const runWith = async ({
         const opened = call("openPr", { number: 34, url: "https://example.test/pull/34" })
         return openPrFails ? Effect.andThen(opened, Effect.fail(new CommandError({ message: "no PR" }))) : opened
       },
+      commentOnPr: (number, body) => {
+        assert.equal(number, 34)
+        prComments.push(body)
+        return call("commentOnPr", undefined)
+      },
+      mergePr: (number, commit) => {
+        merged.push([number, commit])
+        const done = call("merge", undefined)
+        return mergeFails ? Effect.andThen(done, Effect.fail(new CommandError({ message: "no merge" }))) : done
+      },
     }),
     Layer.succeed(Git, {
       checkout: () => Effect.acquireRelease(call("checkout", "/work"), () => call("release", undefined)),
-      commit: () => call("commit", changed),
-      push: () => call("push", undefined),
+      commit: (message, since) => {
+        commits.push([message, since])
+        return call("commit", since === undefined ? changed : fixChanges)
+      },
+      push: () => Effect.suspend(() => call("push", `commit-${commits.length}`)),
+      diff: Effect.succeed("+fn ttl()"),
     }),
+    Layer.succeed(Checks, { run: () => Effect.suspend(() => call("checks", failedChecks.shift())) }),
     Layer.succeed(Agent, {
       plan: ({ onCost, ...options }) => Effect.gen(function* () {
         Object.assign(planOptions, options)
@@ -109,7 +139,21 @@ const runWith = async ({
         onCost(0.3)
         return planFails ? yield* Effect.fail(planFails) : planned
       }),
+      review: ({ onCost, cwd, ...options }) => Effect.gen(function* () {
+        assert.equal(cwd, "/work")
+        const review = reviews[Math.min(reviewOptions.length, reviews.length - 1)]!
+        reviewOptions.push(options)
+        yield* call("review", undefined)
+        onCost(0.25)
+        return review instanceof AgentError ? yield* Effect.fail(review) : review
+      }),
       run: ({ onCost, ...options }) => Effect.gen(function* () {
+        if (options.prompt.includes("# Findings")) {
+          fixOptions.push(options)
+          yield* call("fix", undefined)
+          onCost(0.5)
+          return "Fixed the overflow."
+        }
         Object.assign(agentOptions, options)
         yield* call("agent", undefined)
         if (agentHangs === undefined) {
@@ -118,8 +162,8 @@ const runWith = async ({
         }
         if (agentHangs === "until interrupted") setTimeout(() => interrupt.abort(), 20)
         else yield* Effect.forkDetach(Effect.gen(function* () {
-          yield* TestClock.adjust("44 minutes")
-          yield* call("44 minutes", undefined)
+          yield* TestClock.adjust("54 minutes")
+          yield* call("54 minutes", undefined)
           yield* TestClock.adjust("1 minute")
         }))
         // Like the real agent, it reports its cost while it is being stopped.
@@ -148,26 +192,39 @@ const runWith = async ({
         repo: "perpetua-systems/perpetua",
         model: "some-model",
         planModel: "plan-model",
+        reviewModel: "review-model",
         monthlyCapUsd: 500,
         infraMonthlyUsd: 20,
         runCapUsd: 4,
         planCapUsd: 0.5,
+        reviewCapUsd: 2,
       },
       instructions: "Be brief.\n",
       planInstructions: "Choose a task.\n",
+      reviewInstructions: "Be strict.\n",
       roadmap: "# Roadmap\n\n1. PING\n",
       dryRun,
     }).pipe(Effect.provide(agentHangs === "until timeout" ? Layer.merge(fakes, TestClock.layer()) : fakes)),
     { signal: interrupt.signal },
   )
   const error = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
-  return { calls, opened, pr, planOptions, agentOptions, records, comments, error, ok: Exit.isSuccess(exit) }
+  return { calls, opened, prComments, merged, reviewOptions, fixOptions, commits, pr, planOptions, agentOptions, records, comments, error, ok: Exit.isSuccess(exit) }
 }
 
-test("opens a PR for the ready issue", async () => {
-  const { calls, pr, agentOptions, records, ok } = await runWith({})
+test("opens a PR for the ready issue, and merges it once it is approved", async () => {
+  const { calls, pr, agentOptions, reviewOptions, prComments, merged, records, ok } = await runWith({})
   assert.ok(ok)
-  assert.deepEqual(calls, ["lock", "label in-progress", "checkout", "agent", "commit", "push", "openPr", "release", "record", "unlock"])
+  assert.deepEqual(calls, [
+    "lock", "label in-progress", "checkout", "agent", "commit", "push", "openPr",
+    "checks", "review", "commentOnPr", "merge", "release", "record", "unlock",
+  ])
+  assert.deepEqual(reviewOptions, [{
+    model: "review-model",
+    maxBudgetUsd: 2,
+    prompt: "Be strict.\n\n# Issue #12: Add EXPIRE\n\nSupport EXPIRE and TTL.\n\n# Change\n\n+fn ttl()",
+  }])
+  assert.deepEqual(prComments, ["### Reviewer: approved\n\nLooks right."])
+  assert.deepEqual(merged, [[34, "commit-1"]])
   assert.match(pr.branch!, /^exp\/12-\d{8}T\d{6}Z$/)
   assert.equal(pr.body, "Closes #12\n\nAdded EXPIRE and TTL.")
   assert.deepEqual(agentOptions, {
@@ -185,8 +242,8 @@ test("opens a PR for the ready issue", async () => {
   assert.deepEqual(rest, {
     issue: 12,
     pr: 34,
-    outcome: "pr_opened",
-    cost_usd: 2.31,
+    outcome: "merged",
+    cost_usd: 2.56,
     model: "some-model",
     summary: "Added EXPIRE and TTL.",
   })
@@ -197,7 +254,8 @@ test("plans an issue when none is ready, and works on it", async () => {
   assert.ok(ok)
   assert.deepEqual(calls, [
     "lock", "checkout", "plan", "openIssue", "release",
-    "label in-progress", "checkout", "agent", "commit", "push", "openPr", "release", "record", "unlock",
+    "label in-progress", "checkout", "agent", "commit", "push", "openPr",
+    "checks", "review", "commentOnPr", "merge", "release", "record", "unlock",
   ])
   assert.deepEqual(planOptions, {
     cwd: "/work",
@@ -208,7 +266,7 @@ test("plans an issue when none is ready, and works on it", async () => {
   assert.equal(agentOptions.prompt, "Be brief.\n\n# Issue #40: Add PING\n\nReply PONG.")
   assert.match(pr.body!, /^Closes #40\n/)
   assert.equal(records[0]!.branch, `exp/40-${records[0]!.id}`)
-  assert.partialDeepStrictEqual(records, [{ issue: 40, outcome: "pr_opened", cost_usd: 2.61, model: "some-model" }])
+  assert.partialDeepStrictEqual(records, [{ issue: 40, outcome: "merged", cost_usd: 2.86, model: "some-model" }])
 })
 
 test("opens one issue per task under a parent, each blocked by the one before, and works on the first", async () => {
@@ -220,7 +278,7 @@ test("opens one issue per task under a parent, each blocked by the one before, a
     { ...tasks[1], ready: true, parent: 40, blockedBy: 41 },
     { ...tasks[2], ready: true, parent: 40, blockedBy: 42 },
   ])
-  assert.partialDeepStrictEqual(records, [{ issue: 41, outcome: "pr_opened" }])
+  assert.partialDeepStrictEqual(records, [{ issue: 41, outcome: "merged" }])
 })
 
 test("neither plans nor works while every ready issue is blocked", async () => {
@@ -276,12 +334,12 @@ test("skips while an Autopilot PR is open, but not for anyone else's", async () 
 })
 
 test("runs while the month stays within the cap, and skips once it might not", async () => {
-  // 20 for infrastructure and 4.50 for this run leave 475.50 for earlier runs.
-  const within = await runWith({ log: [spent(475), spent(0.5)] })
+  // 20 for infrastructure and 6.50 for this run leave 473.50 for earlier runs.
+  const within = await runWith({ log: [spent(473), spent(0.5)] })
   assert.ok(within.ok)
   assert.ok(within.calls.includes("agent"))
 
-  const over = await runWith({ log: [spent(475), spent(0.51)] })
+  const over = await runWith({ log: [spent(473), spent(0.51)] })
   assert.ok(over.ok)
   assert.deepEqual(over.calls, ["lock", "unlock"])
 })
@@ -321,15 +379,15 @@ test("records a budget stop as aborted_budget", async () => {
   assert.match(comments[0]!, /over budget/)
 })
 
-test("stops the agent after 45 minutes, and publishes nothing", async () => {
+test("stops the agent after 55 minutes, and publishes nothing", async () => {
   const { calls, records, comments, ok } = await runWith({ agentHangs: "until timeout" })
   assert.ok(!ok)
   assert.deepEqual(calls, [
-    "lock", "label in-progress", "checkout", "agent", "44 minutes", "agent stopped",
+    "lock", "label in-progress", "checkout", "agent", "54 minutes", "agent stopped",
     "release", "label failed", "comment", "record", "unlock",
   ])
-  assert.partialDeepStrictEqual(records, [{ outcome: "aborted_timeout", pr: null, cost_usd: 3.1, duration_s: 2700 }])
-  assert.match(comments[0]!, /did not finish within 45 minutes/)
+  assert.partialDeepStrictEqual(records, [{ outcome: "aborted_timeout", pr: null, cost_usd: 3.1, duration_s: 3300 }])
+  assert.match(comments[0]!, /did not finish within 55 minutes/)
 })
 
 test("records an interrupted run", async () => {
@@ -360,6 +418,65 @@ test("never marks an issue failed once its PR is open", async () => {
   assert.ok(!ok)
   assert.ok(calls.includes("openPr"))
   assert.ok(!calls.includes("label failed") && !calls.includes("comment"))
+})
+
+test("lets the coder fix what the reviewer finds, and merges the fixed commit", async () => {
+  const { calls, prComments, reviewOptions, fixOptions, commits, merged, records, ok } = await runWith({ reviews: [rejected, approved] })
+  assert.ok(ok)
+  assert.deepEqual(calls.slice(calls.indexOf("openPr")), [
+    "openPr", "checks", "review", "commentOnPr", "fix", "commentOnPr", "commit", "push",
+    "checks", "review", "commentOnPr", "merge", "release", "record", "unlock",
+  ])
+  const findings = "### Reviewer: changes needed\n\nOne bug.\n\n**Must be fixed**\n\n- src/lib.rs:3: overflows at i64::MAX.\n\n**Suggestions**\n\n- Rename x."
+  assert.deepEqual(prComments, [findings, "### Coder\n\nFixed the overflow.", "### Reviewer: approved\n\nLooks right."])
+  assert.ok(fixOptions[0]!.prompt.startsWith("Be brief.\n\n# Issue #12: Add EXPIRE\n\n") && fixOptions[0]!.prompt.endsWith(findings))
+  assert.ok(reviewOptions[1]!.prompt.includes(`# Earlier review\n\n${findings}\n\n### Coder\n\nFixed the overflow.\n\n# Change`))
+  // Each cap covers all calls of that agent.
+  assert.equal(fixOptions[0]!.maxBudgetUsd, 4 - 2.31)
+  assert.equal(reviewOptions[1]!.maxBudgetUsd, 2 - 0.25)
+  assert.match(String(commits[1]), /^Fix review findings \(#12\),origin\/exp\/12-/)
+  assert.deepEqual(merged, [[34, "commit-2"]])
+  assert.partialDeepStrictEqual(records, [{ outcome: "merged", cost_usd: 3.31 }])
+})
+
+test("leaves the PR open when problems are left after two fixes", async () => {
+  const { calls, prComments, records, ok } = await runWith({ reviews: [rejected] })
+  assert.ok(ok)
+  assert.deepEqual([calls.filter((name) => name === "review").length, calls.filter((name) => name === "fix").length], [3, 2])
+  assert.ok(!calls.includes("merge") && !calls.includes("label failed"))
+  assert.match(prComments.at(-1)!, /didn't merge this: problems are left after 2 fixes/)
+  assert.partialDeepStrictEqual(records, [{ outcome: "pr_opened", pr: 34 }])
+})
+
+test("leaves the PR open when the coder changes nothing after a review", async () => {
+  const { calls, prComments, records } = await runWith({ reviews: [rejected], fixChanges: false })
+  assert.ok(!calls.includes("merge"))
+  assert.equal(calls.filter((name) => name === "push").length, 1)
+  assert.match(prComments.at(-1)!, /coder changed nothing/)
+  assert.partialDeepStrictEqual(records, [{ outcome: "pr_opened" }])
+})
+
+test("sends failed checks to the coder without paying for a review", async () => {
+  const { calls, prComments, fixOptions, records } = await runWith({ failedChecks: ["cargo test: exit code 101"] })
+  assert.deepEqual(calls.slice(calls.indexOf("checks")), [
+    "checks", "commentOnPr", "fix", "commentOnPr", "commit", "push", "checks", "review", "commentOnPr", "merge", "release", "record", "unlock",
+  ])
+  assert.match(prComments[0]!, /^### Checks failed[^]*exit code 101/)
+  assert.match(fixOptions[0]!.prompt, /exit code 101/)
+  assert.partialDeepStrictEqual(records, [{ outcome: "merged" }])
+})
+
+test("keeps the PR and says why when reviewing or merging fails", async () => {
+  for (const [options, reason] of [
+    [{ reviews: [new AgentError({ message: "boom" })] }, /boom/],
+    [{ mergeFails: true }, /no merge/],
+  ] as const) {
+    const { calls, prComments, records, ok } = await runWith({ ...options })
+    assert.ok(!ok)
+    assert.ok(!calls.includes("label failed") && !calls.includes("comment"))
+    assert.match(prComments.at(-1)!, reason)
+    assert.partialDeepStrictEqual(records, [{ outcome: "failed", pr: 34, issue: 12 }])
+  }
 })
 
 test("fails when the record cannot be saved, without hiding an earlier error", async () => {

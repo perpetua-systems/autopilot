@@ -66,6 +66,9 @@ export class GitHub extends Context.Service<GitHub, {
   readonly comment: (issue: number, body: string) => Effect.Effect<void, CommandError>
   readonly openPrs: Effect.Effect<ReadonlyArray<OpenPullRequest>, CommandError>
   readonly openPr: (pr: { branch: string; title: string; body: string }) => Effect.Effect<PullRequest, CommandError>
+  readonly commentOnPr: (pr: number, body: string) => Effect.Effect<void, CommandError>
+  /** Merges the pull request as one commit. Fails if its last commit isn't `commit`. */
+  readonly mergePr: (pr: number, commit: string) => Effect.Effect<void, CommandError>
 }>()("autopilot/GitHub") {}
 
 export const gitHubLive = (repo: string) =>
@@ -112,4 +115,8 @@ export const gitHubLive = (repo: string) =>
       ghCreate([
         "pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", title, "--body", body,
       ]),
+    commentOnPr: (pr, body) =>
+      Effect.asVoid(exec("gh", ["pr", "comment", String(pr), "--repo", repo, "--body", body])),
+    mergePr: (pr, commit) =>
+      Effect.asVoid(exec("gh", ["pr", "merge", String(pr), "--repo", repo, "--squash", "--match-head-commit", commit])),
   })

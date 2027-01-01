@@ -29,11 +29,21 @@ const Plan = Schema.Struct({
 })
 export type PlannedItem = NonNullable<typeof Plan.Type["item"]>
 
+const Review = Schema.Struct({
+  summary: Schema.NonEmptyString,
+  /** The change is approved when this is empty. */
+  mustFix: Schema.Array(Schema.NonEmptyString),
+  suggestions: Schema.Array(Schema.NonEmptyString),
+})
+export type Review = typeof Review.Type
+
 export class Agent extends Context.Service<Agent, {
   /** Returns the agent's final message, a summary of what it changed. */
   readonly run: (options: AgentOptions) => Effect.Effect<string, AgentError | BudgetError>
   /** Splits the next roadmap item into tasks without changing anything. Returns null if there is none. */
   readonly plan: (options: AgentOptions) => Effect.Effect<PlannedItem | null, AgentError | BudgetError>
+  /** Reviews a change without changing anything. */
+  readonly review: (options: AgentOptions) => Effect.Effect<Review, AgentError | BudgetError>
 }>()("autopilot/Agent") {}
 
 /** Reads a query to its end and returns its result, or throws the reason it failed. */
@@ -106,18 +116,21 @@ const ask = (
     })
   })
 
+/** Asks an agent that can only read, and returns its answer in this shape. */
+const askFor = <A>(schema: Schema.Codec<A, unknown>, options: AgentOptions) =>
+  ask(options, {
+    tools: ["Read", "Glob", "Grep"],
+    outputFormat: { type: "json_schema", schema: { ...Schema.toJsonSchemaDocument(schema).schema } },
+  }).pipe(
+    Effect.flatMap((result) => Schema.decodeUnknownEffect(schema)(result.structured_output)),
+    Effect.catchTag("SchemaError", (error) => Effect.fail(new AgentError({ message: error.message }))),
+  )
+
 export const agentLive = Layer.succeed(Agent, {
   run: (options) =>
     ask(options, { tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"] }).pipe(
       Effect.map((result) => result.result),
     ),
-  plan: (options) =>
-    ask(options, {
-      tools: ["Read", "Glob", "Grep"],
-      outputFormat: { type: "json_schema", schema: { ...Schema.toJsonSchemaDocument(Plan).schema } },
-    }).pipe(
-      Effect.flatMap((result) => Schema.decodeUnknownEffect(Plan)(result.structured_output)),
-      Effect.map((plan) => plan.item),
-      Effect.catchTag("SchemaError", (error) => Effect.fail(new AgentError({ message: error.message }))),
-    ),
+  plan: (options) => askFor(Plan, options).pipe(Effect.map((plan) => plan.item)),
+  review: (options) => askFor(Review, options),
 })

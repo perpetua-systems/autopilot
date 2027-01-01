@@ -60,6 +60,11 @@ test("opens an issue as ready, and reads its number", async () => {
   assert.deepEqual(log, ["issue create --repo o/r --title Add PING --body Reply PONG. --label ready --parent 7 --blocked-by 8"])
 })
 
+test("merges only the commit that was reviewed", async () => {
+  const { log } = await withGh("", (gitHub) => gitHub.mergePr(34, "abc123"))
+  assert.deepEqual(log, ["pr merge 34 --repo o/r --squash --match-head-commit abc123"])
+})
+
 test("closes a parent only with its last open sub-issue", async () => {
   let parents: unknown
   const { error } = await withGh("", (gitHub) =>

@@ -1,13 +1,13 @@
 # Autopilot design (v0)
 
-Autopilot is the harness that runs Perpetua's experiments. On a timer it picks one task, runs a Claude coding agent on the `perpetua` repo, opens a pull request and records what the run cost.
+Autopilot is the harness that runs Perpetua's experiments. On a timer it picks one task, runs a Claude coding agent on the `perpetua` repo, opens a pull request, has it reviewed, merges it and records what the run cost.
 
 Principle: start with the simplest thing that works, then improve it one step at a time.
 
 ## Stack
 
 - TypeScript on Node.
-- Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`) to run the agent. Opus for coding, Sonnet for planning.
+- Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`) to run the agent. Opus for coding and reviewing, Sonnet for planning.
 - Effect (`effect`) for program structure: errors, timeouts, cleanup and services.
 - `git` and the `gh` CLI, called as subprocesses.
 - No other dependencies unless one is clearly needed.
@@ -18,7 +18,7 @@ Principle: start with the simplest thing that works, then improve it one step at
 - Each step of the run flow is an Effect; `run` composes them in order.
 - Failures are tagged errors, and each one maps to a run `outcome` (for example budget hit → `aborted_budget`). A skipped run is a normal result, not an error.
 - The lock file and the work directory are scoped resources, so they are released on success, failure or interruption.
-- The time limits, 10 minutes for planning and 45 for coding, are timeouts on the agent steps. Together they stay under an hour, because that is how long the GitHub token lasts.
+- The 55-minute limit is a timeout on the whole run. It stays under an hour, because that is how long the GitHub token lasts.
 - GitHub, Git, the agent and the run log are services, so tests can swap in fakes.
 - Config and run records are validated with Schema.
 - The Agent SDK's async generator is wrapped once, at the agent service boundary.
@@ -41,12 +41,17 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
 4. **Prepare the code.** Check out a clean `main` of `perpetua` in the work directory and create branch `exp/<issue>-<run-id>`. If the clone is still there from an earlier run, reuse it so the Rust build cache survives.
 5. **Run the agent** in that directory.
    - Prompt: `prompts/agent.md` plus the issue title and body (not its comments).
-   - Limits: `maxBudgetUsd: 4`, 45-minute timeout.
+   - Limits: `maxBudgetUsd: 4`, shared with the fixes after a review.
    - Permissions: `permissionMode: "bypassPermissions"`, file and shell tools only, no web tools.
 6. **Publish the result.**
    - Files changed: Autopilot commits, pushes and opens a PR with `Closes #<issue>` and the agent's summary. The PR for an item's last open sub-issue closes the item's issue too.
    - No changes, an error, or a limit hit: label the issue `failed` and comment with the reason.
-7. **Record the run.** Append one line to `runs.jsonl`, then commit and push it to this repo.
+7. **Review it.** Up to two times, the coder gets to fix what is found:
+   - Autopilot runs `cargo fmt`, `clippy` and `test` itself. If one fails, its output goes to the coder and there is no review yet.
+   - The reviewer, a separate agent that can only read, gets the issue and the change, and comments on the PR. It lists what must be fixed and what it only suggests. A change with nothing to fix is approved.
+   - The coder fixes the findings, or says why one is wrong, and the next round starts.
+8. **Merge it.** No agent does this. Autopilot's own code squash-merges the PR if the checks passed and the reviewer approved that exact commit. Otherwise the PR stays open with the reason, and nothing new starts until a maintainer merges or closes it.
+9. **Record the run.** Append one line to `runs.jsonl`, then commit and push it to this repo.
 
 ## Labels
 
@@ -58,15 +63,17 @@ GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run
 
 ## Merging
 
-In v0 a maintainer reviews and merges every PR, with "Squash and merge", so that the commit on `main` keeps Autopilot as its author. Autopilot waits while its PR is open, so each run starts from up-to-date code. If a PR is closed without merging, the maintainer relabels the issue.
+Autopilot merges what its reviewer approves, so a maintainer only looks at PRs that it leaves open. It never picks one of those up again. Merge it with "Squash and merge", so that the commit on `main` keeps Autopilot as its author, or close it and relabel the issue.
+
+GitHub doesn't let an account approve its own PR, so an approval is a comment.
 
 ## Budget
 
 - `monthlyCapUsd: 500` covers Claude and infrastructure.
 - `infraMonthlyUsd`: what running Autopilot costs per month besides Claude, set in config.
-- `runCapUsd: 4` for the coding agent, `planCapUsd: 0.5` for the planning call.
+- `runCapUsd: 4` for coding and fixes, `planCapUsd: 0.5` for the planning call, `reviewCapUsd: 2` for all reviews in a run.
 - Claude spend this month is the sum of `cost_usd` in `runs.jsonl` for the current UTC month. Cost per run comes from the SDK's result message.
-- A run starts only if `spend + infraMonthlyUsd + runCapUsd + planCapUsd <= monthlyCapUsd`.
+- A run starts only if `spend + infraMonthlyUsd + runCapUsd + planCapUsd + reviewCapUsd <= monthlyCapUsd`.
 
 ## Run record
 
@@ -76,12 +83,12 @@ One JSON object per line in `runs.jsonl`:
 {"id":"20261230T060000Z","started_at":"2026-12-30T06:00:00Z","issue":12,"branch":"exp/12-20261230T060000Z","pr":34,"outcome":"pr_opened","cost_usd":2.31,"duration_s":1240,"model":"<model id>","summary":"Added EXPIRE and TTL."}
 ```
 
-`outcome` is one of `pr_opened`, `no_changes`, `failed`, `aborted_budget`, `aborted_timeout`. `pr` is `null` when no PR was opened. `issue` and `branch` are `null` when the planning call ended without an issue. `model` is then the planning model, and otherwise the coding model, even though `cost_usd` covers both.
+`outcome` is one of `merged`, `pr_opened` (left open for a maintainer), `no_changes`, `failed`, `aborted_budget`, `aborted_timeout`. `pr` is `null` when no PR was opened. `issue` and `branch` are `null` when the planning call ended without an issue. `model` is then the planning model, and otherwise the coding model, even though `cost_usd` covers all agents.
 
 ## Config and secrets
 
-- `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), `model` for coding, `planModel` for planning, the budget values above.
-- Autopilot is a GitHub App, `perpetua-bot`. Everything it does on `perpetua` shows that name. Merging stays with a maintainer.
+- `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), `model` for coding, `planModel` for planning, `reviewModel` for reviewing, the budget values above.
+- Autopilot is a GitHub App, `perpetua-bot`. Everything it does on `perpetua` shows that name.
 - Repository variable: `APP_CLIENT_ID`.
 - Repository secrets:
   - `ANTHROPIC_API_KEY`: pays for the agent.

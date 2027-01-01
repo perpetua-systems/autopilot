@@ -138,3 +138,18 @@ test("the live planner can only read, and returns an item with its tasks", async
   assert.ok(tools.includes("Read"))
   for (const name of ["Bash", "Write", "Edit", "WebFetch"]) assert.ok(!tools.includes(name), name)
 })
+
+test("the live reviewer can only read, and returns its findings", async () => {
+  const review = { summary: "One bug.", mustFix: ["src/lib.rs:3: overflows."], suggestions: [] }
+  let tools: Array<string> = []
+  const { exit } = await withApi(
+    (body) => {
+      tools = JSON.parse(body).tools.map((tool: { name: string }) => tool.name)
+      return toolCall("StructuredOutput", review)
+    },
+    (agent, options) => agent.review(options),
+  )
+  assert.deepEqual(exit, Exit.succeed(review))
+  assert.ok(tools.includes("Read"))
+  for (const name of ["Bash", "Write", "Edit", "WebFetch"]) assert.ok(!tools.includes(name), name)
+})

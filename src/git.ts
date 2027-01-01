@@ -9,9 +9,12 @@ export class Git extends Context.Service<Git, {
    * The clone is reset, but kept, when the scope closes.
    */
   readonly checkout: (branch: string) => Effect.Effect<string, CommandError, Scope.Scope>
-  /** Commits everything that differs from `main`. Returns false if nothing does. */
-  readonly commit: (message: string) => Effect.Effect<boolean, CommandError>
-  readonly push: (branch: string) => Effect.Effect<void, CommandError>
+  /** Commits everything that differs from `since`, which is `origin/main` unless given. Returns false if nothing does. */
+  readonly commit: (message: string, since?: string) => Effect.Effect<boolean, CommandError>
+  /** Returns the id of the pushed commit. */
+  readonly push: (branch: string) => Effect.Effect<string, CommandError>
+  /** What the commits on this branch change, without the lock file. */
+  readonly diff: Effect.Effect<string, CommandError>
 }>()("autopilot/Git") {}
 
 // Authenticate through `gh` without touching the machine's git config.
@@ -41,15 +44,16 @@ export const gitLive = ({ remote, dir }: { remote: string; dir: string }) => {
       yield* clean
       return dir
     }),
-    commit: Effect.fn("Git.commit")(function* (message) {
+    commit: Effect.fn("Git.commit")(function* (message, since = "origin/main") {
       // Fold in any commits the agent made despite its instructions.
-      const base = yield* git("merge-base", "HEAD", "origin/main")
+      const base = yield* git("merge-base", "HEAD", since)
       yield* git("reset", "--soft", base)
       yield* git("add", "--all")
       if ((yield* git("diff", "--cached", "--name-only")) === "") return false
       yield* git("commit", "--message", message)
       return true
     }),
-    push: (branch) => Effect.asVoid(git("push", "origin", `HEAD:refs/heads/${branch}`)),
+    push: (branch) => Effect.andThen(git("push", "origin", `HEAD:refs/heads/${branch}`), git("rev-parse", "HEAD")),
+    diff: git("diff", "origin/main...HEAD", "--", ".", ":(exclude)Cargo.lock"),
   })
 }
