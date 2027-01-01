@@ -14,7 +14,24 @@ import { RunLog, type RunRecord } from "../src/runlog.ts"
 const issue: Issue = { number: 12, title: "Add EXPIRE", body: "Support EXPIRE and TTL." }
 
 const approved: Review = { summary: "Looks right.", mustFix: [], suggestions: [] }
-const rejected: Review = { summary: "One bug.", mustFix: ["src/lib.rs:3: overflows at i64::MAX."], suggestions: ["Rename x."] }
+const rejected: Review = {
+  summary: "One bug.",
+  mustFix: [{ title: "Overflow", location: "src/lib.rs:3", problem: "It panics:\nno check.", example: "i64::MAX", fix: "Return an error." }],
+  suggestions: [{ title: "Rename x", location: "src/lib.rs:1", suggestion: "It says nothing." }],
+}
+const approvedText = (round: number) => `### Review ${round}: approved
+
+Looks right.
+
+**Checks:** formatting, lint and tests passed
+
+**Must be fixed (0)**
+
+None.
+
+**Suggestions (0)**
+
+None.`
 
 const spent = (cost_usd: number, started_at = new Date().toISOString()): RunRecord => ({
   id: "earlier",
@@ -226,7 +243,7 @@ test("opens a PR for the ready issue, and merges it once it is approved", async 
     maxBudgetUsd: 2,
     prompt: "Be strict.\n\n# Issue #12: Add EXPIRE\n\nSupport EXPIRE and TTL.\n\n# Change\n\n+fn ttl()",
   }])
-  assert.deepEqual(prComments, ["### Reviewer: approved\n\nLooks right."])
+  assert.deepEqual(prComments, [approvedText(1)])
   assert.deepEqual(merged, [[34, "commit-1"]])
   assert.match(pr.branch!, /^exp\/12-\d{8}T\d{6}Z$/)
   assert.equal(pr.body, "Closes #12\n\nAdded EXPIRE and TTL.")
@@ -432,8 +449,24 @@ test("lets the coder fix what the reviewer finds, and merges the fixed commit", 
     "openPr", "checks", "review", "commentOnPr", "fix", "commentOnPr", "commit", "push",
     "checks", "review", "commentOnPr", "merge", "release", "record", "unlock",
   ])
-  const findings = "### Reviewer: changes needed\n\nOne bug.\n\n**Must be fixed**\n\n- src/lib.rs:3: overflows at i64::MAX.\n\n**Suggestions**\n\n- Rename x."
-  assert.deepEqual(prComments, [findings, "### Coder\n\nFixed the overflow.", "### Reviewer: approved\n\nLooks right."])
+  const findings = `### Review 1: changes needed
+
+One bug.
+
+**Checks:** formatting, lint and tests passed
+
+**Must be fixed (1)**
+
+1. **Overflow** (\`src/lib.rs:3\`)
+   - **Problem:** It panics:
+     no check.
+   - **Example:** i64::MAX
+   - **Fix:** Return an error.
+
+**Suggestions (1)**
+
+1. **Rename x** (\`src/lib.rs:1\`): It says nothing.`
+  assert.deepEqual(prComments, [findings, "### Coder\n\nFixed the overflow.", approvedText(2)])
   assert.ok(fixOptions[0]!.prompt.startsWith("Be brief.\n\n# Issue #12: Add EXPIRE\n\n") && fixOptions[0]!.prompt.endsWith(findings))
   assert.ok(reviewOptions[1]!.prompt.includes(`# Earlier review\n\n${findings}\n\n### Coder\n\nFixed the overflow.\n\n# Change`))
   // Each cap covers all calls of that agent.
@@ -466,7 +499,23 @@ test("sends failed checks to the coder without paying for a review", async () =>
   assert.deepEqual(calls.slice(calls.indexOf("checks")), [
     "checks", "commentOnPr", "fix", "commentOnPr", "commit", "push", "checks", "review", "commentOnPr", "merge", "release", "record", "unlock",
   ])
-  assert.match(prComments[0]!, /^### Checks failed[^]*exit code 101/)
+  assert.equal(prComments[0], `### Review 1: changes needed
+
+A check failed, so the reviewer hasn't read this version.
+
+**Checks:** failed
+
+\`\`\`\`
+cargo test: exit code 101
+\`\`\`\`
+
+**Must be fixed (1)**
+
+1. **Make the failed check pass**
+
+**Suggestions (0)**
+
+None.`)
   assert.match(fixOptions[0]!.prompt, /exit code 101/)
   assert.partialDeepStrictEqual(records, [{ outcome: "merged" }])
 })

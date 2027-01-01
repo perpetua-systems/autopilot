@@ -32,8 +32,18 @@ export type PlannedItem = NonNullable<typeof Plan.Type["item"]>
 const Review = Schema.Struct({
   summary: Schema.NonEmptyString,
   /** The change is approved when this is empty. */
-  mustFix: Schema.Array(Schema.NonEmptyString),
-  suggestions: Schema.Array(Schema.NonEmptyString),
+  mustFix: Schema.Array(Schema.Struct({
+    title: Schema.NonEmptyString,
+    location: Schema.NonEmptyString,
+    problem: Schema.NonEmptyString,
+    example: Schema.NonEmptyString,
+    fix: Schema.NonEmptyString,
+  })),
+  suggestions: Schema.Array(Schema.Struct({
+    title: Schema.NonEmptyString,
+    location: Schema.NonEmptyString,
+    suggestion: Schema.NonEmptyString,
+  })),
 })
 export type Review = typeof Review.Type
 

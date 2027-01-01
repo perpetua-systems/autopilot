@@ -32,11 +32,30 @@ const withTimeout = Effect.timeoutOrElse({
   orElse: () => Effect.fail(new Cause.TimeoutError(`The run did not finish within ${RUN_MINUTES} minutes.`)),
 })
 
-const list = (title: string, findings: ReadonlyArray<string>) =>
-  findings.length === 0 ? "" : `\n\n**${title}**\n\n${findings.map((finding) => `- ${finding}`).join("\n")}`
+/** Keeps text with several lines inside its list item. */
+const indent = (text: string) => text.replaceAll("\n", "\n     ")
 
-const reviewText = ({ summary, mustFix, suggestions }: Review) =>
-  `### Reviewer: ${mustFix.length === 0 ? "approved" : "changes needed"}\n\n${summary}${list("Must be fixed", mustFix)}${list("Suggestions", suggestions)}`
+const section = (title: string, findings: ReadonlyArray<string>) =>
+  `**${title} (${findings.length})**\n\n${findings.map((finding, i) => `${i + 1}. ${finding}`).join("\n") || "None."}`
+
+/** The one template for every review. `result` is the output of a failed check if there was nothing to review yet. */
+const reviewText = (round: number, result: Review | string) => {
+  const failed = typeof result === "string"
+  const mustFix = failed ? ["**Make the failed check pass**"] : result.mustFix.map(({ title, location, problem, example, fix }) =>
+    `**${title}** (\`${location}\`)
+   - **Problem:** ${indent(problem)}
+   - **Example:** ${indent(example)}
+   - **Fix:** ${indent(fix)}`)
+  const suggestions = failed ? [] : result.suggestions.map(({ title, location, suggestion }) =>
+    `**${title}** (\`${location}\`): ${indent(suggestion)}`)
+  return [
+    `### Review ${round}: ${mustFix.length === 0 ? "approved" : "changes needed"}`,
+    failed ? "A check failed, so the reviewer hasn't read this version." : result.summary,
+    `**Checks:** ${failed ? `failed\n\n\`\`\`\`\n${result}\n\`\`\`\`` : "formatting, lint and tests passed"}`,
+    section("Must be fixed", mustFix),
+    section("Suggestions", suggestions),
+  ].join("\n\n")
+}
 
 export const run = Effect.fn("run")(function* ({ config, instructions, planInstructions, reviewInstructions, roadmap, dryRun }: {
   config: Config
@@ -162,24 +181,19 @@ export const run = Effect.fn("run")(function* ({ config, instructions, planInstr
 
     let earlier = ""
     for (let fixes = 0; ; fixes++) {
-      const failure = yield* checks.run(cwd)
-      let findings = `### Checks failed\n\n\`\`\`\`\n${failure}\n\`\`\`\``
-      if (failure === undefined) {
-        const review = yield* agent.review({
-          cwd,
-          prompt: `${withIssue(reviewInstructions, issue)}${earlier}\n\n# Change\n\n${yield* git.diff}`,
-          ...config.models.review,
-          ...budget("review", config.reviewCapUsd),
-        })
-        findings = reviewText(review)
-        if (review.mustFix.length === 0) {
-          yield* comment(findings)
-          yield* gitHub.mergePr(pr, pushed)
-          yield* Console.log("Approved and merged.")
-          return true
-        }
-      }
+      const result = (yield* checks.run(cwd)) ?? (yield* agent.review({
+        cwd,
+        prompt: `${withIssue(reviewInstructions, issue)}${earlier}\n\n# Change\n\n${yield* git.diff}`,
+        ...config.models.review,
+        ...budget("review", config.reviewCapUsd),
+      }))
+      const findings = reviewText(fixes + 1, result)
       yield* comment(findings)
+      if (typeof result !== "string" && result.mustFix.length === 0) {
+        yield* gitHub.mergePr(pr, pushed)
+        yield* Console.log("Approved and merged.")
+        return true
+      }
       if (fixes === MAX_FIXES) return yield* leaveOpen(`problems are left after ${MAX_FIXES} fixes.`)
 
       const reply = yield* agent.run({

@@ -9,7 +9,13 @@ You are reviewing a change to Perpetua, an in-memory cache written in Rust that 
   - work that the issue leaves out or doesn't ask for,
   - important behaviour without a test, or with a test that would pass even if the code were wrong.
 - `suggestions` is for improvements that can wait, such as simpler code or a clearer name.
-- Start each finding with the file and line. Then say what goes wrong, with a concrete input or situation, and what should happen instead. If you can't name one, it isn't a `mustFix`.
+- Autopilot turns your answer into a comment with a fixed layout. Put one finding in each entry, and only what its field asks for:
+  - `title`: what is wrong, or what to improve, in under ten words.
+  - `location`: only the file and line, such as `src/lib.rs:12`.
+  - `problem`: what goes wrong, in one or two sentences.
+  - `example`: a concrete input or situation, and what happens with it. If you can't name one, it isn't a `mustFix`.
+  - `fix`: what should happen instead, in one or two sentences.
+  - `suggestion`: what to improve and why, in one or two sentences.
 - Don't invent findings. Both lists can be empty.
 - If there is an earlier review below, check that its findings are fixed. The coder may be right to disagree with one.
 - `summary` says in one or two sentences what you checked and what you think of the change.

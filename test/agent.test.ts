@@ -144,7 +144,7 @@ test("the live planner can only read, and returns an item with its tasks", async
 })
 
 test("the live reviewer can only read, and returns its findings", async () => {
-  const review = { summary: "One bug.", mustFix: ["src/lib.rs:3: overflows."], suggestions: [] }
+  const review = { summary: "One bug.", mustFix: [{ title: "Overflow", location: "src/lib.rs:3", problem: "It panics.", example: "i64::MAX", fix: "Return an error." }], suggestions: [] }
   let tools: Array<string> = []
   const { exit } = await withApi(
     (body) => {
