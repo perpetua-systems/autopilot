@@ -27,18 +27,18 @@ Use the basics only. No streams, fibers or custom runtimes until something needs
 
 ## Where it runs
 
-One always-on server. A cron job or systemd timer calls `autopilot run` every six hours. The command takes no arguments and needs no human.
+GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run` every six hours, each time on a new machine that is deleted afterwards. Only what a run pushes to GitHub is kept. The command takes no arguments and needs no human. For now, scheduled runs are dry runs and real runs are started by hand.
 
 ## Run flow
 
 1. **Skip checks.** Exit without doing anything if:
    - the monthly budget would be exceeded (see Budget),
-   - another run is still in progress (lock file),
+   - another run is still in progress on the same machine (lock file). On GitHub Actions, the workflow's `concurrency` setting makes a second run wait instead,
    - an earlier Autopilot PR is still open on `perpetua`.
 2. **Pick the task.** Take the oldest open issue on `perpetua` labelled `ready`.
    If there is none, run a short planning call: Claude reads `ROADMAP.md` and the current `perpetua` code, and returns one next task. Autopilot opens it as an issue and uses it.
 3. **Mark it.** Replace `ready` with `in-progress`.
-4. **Prepare the code.** Check out a clean `main` of `perpetua` in the work directory and create branch `exp/<issue>-<run-id>`. Reuse the clone between runs so the Rust build cache survives.
+4. **Prepare the code.** Check out a clean `main` of `perpetua` in the work directory and create branch `exp/<issue>-<run-id>`. If the clone is still there from an earlier run, reuse it so the Rust build cache survives.
 5. **Run the agent** in that directory.
    - Prompt: `prompts/agent.md` plus the issue title and body (not its comments).
    - Limits: `maxBudgetUsd: 4`, 60-minute timeout.
@@ -63,7 +63,7 @@ In v0 a maintainer reviews and merges every PR. Autopilot waits while its PR is 
 ## Budget
 
 - `monthlyCapUsd: 500` covers Claude and infrastructure.
-- `infraMonthlyUsd`: fixed monthly server cost, set in config.
+- `infraMonthlyUsd`: what running Autopilot costs per month besides Claude, set in config.
 - `runCapUsd: 4` for the coding agent, `planCapUsd: 0.5` for the planning call.
 - Claude spend this month is the sum of `cost_usd` in `runs.jsonl` for the current UTC month. Cost per run comes from the SDK's result message.
 - A run starts only if `spend + infraMonthlyUsd + runCapUsd + planCapUsd <= monthlyCapUsd`.
@@ -81,7 +81,9 @@ One JSON object per line in `runs.jsonl`:
 ## Config and secrets
 
 - `autopilot.config.json`: target repo (`perpetua-systems/perpetua`), model, the budget values above.
-- Environment: `ANTHROPIC_API_KEY`, `GH_TOKEN` (a maintainer's fine-grained token for now).
+- Repository secrets:
+  - `ANTHROPIC_API_KEY`: pays for the agent.
+  - `PERPETUA_GH_TOKEN`: a maintainer's fine-grained token for now, which `gh` reads as `GH_TOKEN`. It is needed because GitHub's built-in workflow token can't reach `perpetua`.
 - No isolation in v0. The agent runs as the same user and can read these secrets. This is an accepted risk, limited by the `ready` label rule.
 
 ## Agent instructions (`prompts/agent.md`)

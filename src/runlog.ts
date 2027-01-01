@@ -58,7 +58,7 @@ export const runLogLive = (dir: string) => {
       // Name the file, so that nothing else in the checkout is committed.
       yield* git("add", "--", "runs.jsonl")
       yield* git("commit", "--message", `chore: record run ${record.id}`, "--", "runs.jsonl")
-      // If this fails, the commit stays and the next run pushes it.
+      // If this fails, the record is lost on GitHub Actions. Elsewhere the commit stays and the next run pushes it.
       yield* push.pipe(Effect.catch(() => Effect.andThen(pull, push)))
     }),
   })

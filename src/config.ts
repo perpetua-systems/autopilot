@@ -7,7 +7,7 @@ export const Config = Schema.Struct({
   model: Schema.NonEmptyString,
   /** Covers Claude and infrastructure. */
   monthlyCapUsd: Usd,
-  /** Fixed monthly server cost. */
+  /** What running Autopilot costs per month besides Claude. */
   infraMonthlyUsd: Usd,
   runCapUsd: Schema.Finite.check(Schema.isGreaterThan(0)),
   planCapUsd: Schema.Finite.check(Schema.isGreaterThan(0)),

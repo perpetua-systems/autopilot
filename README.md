@@ -1,79 +1,63 @@
 # Autopilot
 
-Every six hours, Autopilot takes one task, runs a Claude coding agent on [perpetua](https://github.com/perpetua-systems/perpetua), opens a pull request and records the cost in `runs.jsonl`. [DESIGN.md](DESIGN.md) explains how, and [ROADMAP.md](ROADMAP.md) lists what it works on when no issue is labelled `ready`.
+Autopilot takes one task, runs a Claude coding agent on [perpetua](https://github.com/perpetua-systems/perpetua), opens a pull request and records the cost in `runs.jsonl`. [DESIGN.md](DESIGN.md) explains how, and [ROADMAP.md](ROADMAP.md) lists what it works on when no issue is labelled `ready`.
 
-## Install
+It runs on GitHub Actions: [.github/workflows/run.yml](.github/workflows/run.yml). **For now, the run every six hours is only a dry run.** Real runs are started by hand.
 
-You need a Linux server with systemd.
+## Set up
 
-### 1. Prepare GitHub
+### 1. Prepare `perpetua`
 
-`perpetua` needs a `main` branch and three labels:
+It needs a `main` branch and three labels:
 
 ```bash
 for label in ready in-progress failed; do gh label create "$label" --repo perpetua-systems/perpetua; done
 ```
 
-Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for the `autopilot` and `perpetua` repositories with read and write access to **Contents**, **Issues** and **Pull requests**. Autopilot pushes its run records straight to `main` of this repository, so `main` must allow that.
+### 2. Give it access to `perpetua`
 
-### 2. Install the tools
+`PERPETUA_GH_TOKEN` lets Autopilot push branches, and open issues and pull requests on `perpetua`. GitHub gives every workflow a token automatically, but that one only works on the repository the workflow is in, which is this one. Autopilot uses it to push `runs.jsonl`.
 
-Install `git`, a C compiler (`build-essential` on Debian and Ubuntu), [Node](https://nodejs.org/en/download) 26.15.1 or newer, and [gh](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). `node` and `gh` must be in `/usr/bin` or `/usr/local/bin`.
-
-### 3. Create the user and its secrets
+Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose `perpetua-systems` as the resource owner, only the `perpetua` repository, and read and write access to **Contents**, **Issues** and **Pull requests**. Runs fail once it expires. Then store it. The command asks for the value:
 
 ```bash
-sudo useradd --create-home --shell /bin/bash autopilot
-sudo install -m 640 -g autopilot /dev/null /etc/autopilot.env
-sudoedit /etc/autopilot.env
+gh secret set PERPETUA_GH_TOKEN --repo perpetua-systems/autopilot
 ```
 
-Put these two lines in the file:
+Autopilot pushes its run records straight to `main` of this repository, so `main` must allow that.
 
-```
-ANTHROPIC_API_KEY=...
-GH_TOKEN=...
-```
+### 3. Give it access to Claude
 
-### 4. Set up the checkout
-
-Open a shell as the new user with `sudo -iu autopilot`. Install [Rust](https://rustup.rs) there, then run:
+Create an [Anthropic API key](https://platform.claude.com/settings/keys). It pays for the agent. Then store it. The command asks for the value:
 
 ```bash
-set -a; . /etc/autopilot.env; set +a
-git config --global user.name "Autopilot"
-git config --global user.email "<the email for its commits>"
-gh auth setup-git
-git clone https://github.com/perpetua-systems/autopilot.git
-cd autopilot
-npm ci --omit=dev --ignore-scripts
-src/main.ts run --dry-run
+gh secret set ANTHROPIC_API_KEY --repo perpetua-systems/autopilot
 ```
 
-The dry run shows what a run would do. It changes nothing and costs nothing.
+### 4. Try it
 
-### 5. Start the timer
-
-Set `infraMonthlyUsd` in `autopilot.config.json` to what the server costs per month, and push that change. Then, from your own account on the server:
+A dry run changes nothing and never calls Claude, so it checks the access to `perpetua` but not to Claude. Start one, then open it on the **Actions** tab:
 
 ```bash
-sudo cp -r /home/autopilot/autopilot/systemd/. /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now autopilot.timer
+gh workflow run run.yml --repo perpetua-systems/autopilot -f dry-run=true
 ```
-
-Copy the files rather than linking them: the agent can write to the checkout, and a linked file would let it change how the service runs.
 
 ## Use
 
+Run these in this folder, or use the **Actions** tab.
+
 | To | Run |
 | --- | --- |
-| Start a run now | `sudo systemctl start --no-block autopilot` |
-| Follow a run | `sudo journalctl -fu autopilot` |
-| See the next run | `systemctl list-timers autopilot` |
-| Stop the current run | `sudo systemctl stop autopilot` |
-| Pause | `sudo systemctl disable --now autopilot.timer` |
+| Start a real run | `gh workflow run run.yml` |
+| Start a dry run | `gh workflow run run.yml -f dry-run=true` |
+| See the runs | `gh run list --workflow run.yml` |
+| Follow a run | `gh run watch` |
+| Stop a run | `gh run cancel <run id>` |
+| Pause the schedule | `gh workflow disable run.yml` |
+| Resume the schedule | `gh workflow enable run.yml` |
 
-Each run first pulls this repository, so pushing a change to the roadmap, prompts, config or code is enough to deploy it. Only the files in `systemd/` have to be copied again, followed by `sudo systemctl daemon-reload`.
+Each run uses the latest `main`, so pushing a change to the roadmap, prompts, config or code is enough to deploy it.
 
-If the server loses power during a run, its issue stays `in-progress`. Label it `ready` to try again.
+A run that ends without a pull request labels its issue `failed`. If the machine dies during a run, the issue stays `in-progress`. In both cases, label it `ready` to try again.
+
+GitHub includes $12 of Actions use per month. If you pay for more, set `infraMonthlyUsd` in `autopilot.config.json` to that amount, so it counts towards the monthly budget.

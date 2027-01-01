@@ -1,0 +1,45 @@
+name: Autopilot
+
+on:
+  schedule:
+    # Every six hours, but not on the hour: that is when GitHub delays or drops the most runs.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Only show what a run would do. Changes nothing and calls no Claude.
+        type: boolean
+        default: false
+
+# One run at a time. The lock file can't do this, because every run gets a new machine.
+concurrency: autopilot
+
+# What GitHub's built-in token may do in this repository: push runs.jsonl.
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    # Planning and coding can take an hour each.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Not the commit that started the run: a run that waited needs the latest runs.jsonl.
+          ref: main
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.15.1
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      # For now, scheduled runs are always dry runs. To make them real, remove `github.event_name == 'schedule' ||`.
+      # `exec` lets a cancelled run stop cleanly: GitHub signals only the shell, which wouldn't pass it on.
+      - run: |
+          git config --global user.name "Autopilot"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          exec src/main.ts run ${{ (github.event_name == 'schedule' || inputs.dry-run) && '--dry-run' || '' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The built-in token only works on this repository. Autopilot also pushes branches and opens
+          # issues and pull requests on perpetua, which needs a token of its own. gh reads it as GH_TOKEN.
+          GH_TOKEN: ${{ secrets.PERPETUA_GH_TOKEN }}
