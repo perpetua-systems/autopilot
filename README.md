@@ -2,7 +2,7 @@
 
 Autopilot takes one task, runs a Claude coding agent on [perpetua](https://github.com/perpetua-systems/perpetua), opens a pull request and has a second agent review it. Approved changes are merged without a person looking at them. Each run's cost goes to `runs.jsonl`. [DESIGN.md](DESIGN.md) explains how, and [ROADMAP.md](ROADMAP.md) lists what it works on when no issue is labelled `ready`.
 
-It runs on GitHub Actions: [.github/workflows/run.yml](.github/workflows/run.yml). **For now, the run every six hours is only a dry run.** Real runs are started by hand.
+It runs on GitHub Actions: [.github/workflows/run.yml](.github/workflows/run.yml). It starts every six hours, and you can also start a run by hand.
 
 ## Set up
 

@@ -40,13 +40,12 @@ jobs:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           repositories: perpetua
-      # For now, scheduled runs are always dry runs. To make them real, remove `github.event_name == 'schedule' ||`.
       # `exec` lets a cancelled run stop cleanly: GitHub signals only the shell, which wouldn't pass it on.
       - run: |
           id=$(gh api "/users/${APP}[bot]" --jq .id)
           git config --global user.name "${APP}[bot]"
           git config --global user.email "${id}+${APP}[bot]@users.noreply.github.com"
-          exec src/main.ts run ${{ (github.event_name == 'schedule' || inputs.dry-run) && '--dry-run' || '' }}
+          exec src/main.ts run ${{ inputs.dry-run && '--dry-run' || '' }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           APP: ${{ steps.app.outputs.app-slug }}

@@ -27,7 +27,7 @@ Use the basics only. No streams, fibers or custom runtimes until something needs
 
 ## Where it runs
 
-GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run` every six hours, each time on a new machine that is deleted afterwards. Only what a run pushes to GitHub is kept. The command takes no arguments and needs no human. For now, scheduled runs are dry runs and real runs are started by hand.
+GitHub Actions. The workflow in `.github/workflows/run.yml` calls `autopilot run` every six hours, each time on a new machine that is deleted afterwards. Only what a run pushes to GitHub is kept. The command takes no arguments and needs no human.
 
 ## Run flow
 
