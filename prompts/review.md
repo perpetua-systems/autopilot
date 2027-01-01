@@ -9,9 +9,10 @@ You are reviewing a change to Perpetua, an in-memory cache written in Rust that 
   - a difference from Redis that an ordinary client would notice, unless the issue asks for it,
   - work that the issue leaves out or doesn't ask for,
   - important behaviour without a test, or with a test that would pass even if the code were wrong.
-- If there is an earlier review below, the list above no longer applies. `mustFix` is then only for these two, and everything else is a suggestion, even if a fix caused it:
+- If there is an earlier review below, the list above no longer applies. `mustFix` is then only for these three, and everything else is a suggestion, even if a fix caused it:
   - something that an earlier review said must be fixed, and that still goes wrong with the example it gave. The coder may be right to disagree with a finding.
-  - a bug that gives an ordinary client, such as `redis-cli`, a wrong result, a crash, a hang or lost data in normal use. Unusual input, limits, speed and the wording of errors don't count.
+  - a bug that gives an ordinary client, such as `redis-cli`, a wrong result, a crash, a hang or lost data in normal use. Unusual input, speed and the wording of errors don't count.
+  - a limit stricter than Redis's default that an ordinary client could reach, such as refusing a value of a few megabytes.
 - `suggestions` is for improvements that can wait, such as simpler code or a clearer name.
 - Autopilot turns your answer into a comment with a fixed layout. Put one finding in each entry, and only what its field asks for:
   - `title`: what is wrong, or what to improve, in under ten words.
